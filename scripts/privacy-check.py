@@ -54,7 +54,7 @@ def check_tree(path: Path, errors: list[str], label: str) -> None:
         if person.get("living") or person.get("privacy") == "minimal":
             if person.get("prefersEventIds"):
                 fail(f"{label}: living person {pid} has event ids", errors)
-            for k in ("birth", "death", "baptism", "occupation", "notesPublic", "notes", "sources"):
+            for k in ("birth", "death", "baptism", "occupation", "notesPublic", "notes", "sources", "story", "tagline", "icon", "life_events"):
                 if person.get(k):
                     fail(f"{label}: living person {pid} has field {k}", errors)
             blob = json.dumps(person, ensure_ascii=False)

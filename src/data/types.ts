@@ -20,6 +20,9 @@ export interface RawPerson {
   prefersEventIds?: string[]
   notesPublic?: string
   occupation?: string
+  tagline?: string
+  icon?: string
+  story?: string
 }
 
 export interface Participant {
@@ -57,6 +60,7 @@ export interface RawEvent {
   confidence?: Confidence
   citationIds?: string[]
   privacy?: string
+  summary?: string
 }
 
 export interface RawSource {

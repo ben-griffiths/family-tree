@@ -25,3 +25,7 @@ public/portraits/*.jpg
 public/portraits/*.jpeg
 public/portraits/*.png
 public/portraits/*.gif
+
+.claude-ui-prompt.txt
+.claude-pass1-prompt.txt
+

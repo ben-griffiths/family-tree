@@ -213,10 +213,17 @@ def build_person_public(person: dict, deceased: bool) -> dict:
         occupation = sanitise_text(person.get("occupation"))
         if occupation:
             out["occupation"] = occupation
-        notes = sanitise_text(person.get("notesPublic") or person.get("notes"))
-        if notes:
-            # Keep notes short and public; they must not contain contact details.
-            out["notesPublic"] = notes
+        tagline = sanitise_text(person.get("tagline"))
+        if tagline:
+            out["tagline"] = tagline
+        icon = sanitise_text(person.get("icon"))
+        if icon:
+            out["icon"] = icon
+        story = sanitise_text(person.get("story"))
+        if story:
+            # Public story only; raw research notes stay private.
+            out["story"] = story
+        # Do not copy person["notes"]: those are research to-dos and must not be published.
     return out
 
 
@@ -224,9 +231,22 @@ def add_event(events: list, citations_out: list, sources_index: dict, person_id:
     if not isinstance(event, dict):
         return None
     date_original = event.get("date") or event.get("quarter")
-    if not date_original and not event.get("place") and not event.get("registration_district"):
+    if not date_original and not event.get("place") and not event.get("registration_district") and not event.get("detail") and not event.get("summary"):
         return None
-    eid = f"e-{typ}-{person_id}"
+    year_hint = event_year(event) or extract_year(event.get("date"))
+    if typ in {"birth", "death", "baptism"}:
+        eid = f"e-{typ}-{person_id}"
+    elif year_hint:
+        eid = f"e-{typ}-{year_hint}-{person_id}"
+    else:
+        eid = f"e-{typ}-{person_id}"
+    # Keep event ids unique if the same type occurs more than once in a year.
+    existing = {e["id"] for e in events}
+    base = eid
+    n = 2
+    while eid in existing:
+        eid = f"{base}-{n}"
+        n += 1
     place_display = town_level_place(event.get("place"))
     rec: dict[str, Any] = {
         "id": eid,
@@ -241,6 +261,9 @@ def add_event(events: list, citations_out: list, sources_index: dict, person_id:
         "citationIds": [],
         "privacy": "public",
     }
+    summary = sanitise_text(event.get("detail") or event.get("summary"))
+    if summary:
+        rec["summary"] = summary
     year = event_year(event)
     if year:
         rec["date"]["year"] = year
@@ -362,6 +385,13 @@ def build(private: dict, now: datetime) -> dict:
                     eid = add_event(events, citations, sources_index, person["id"], ev, typ)
                     if eid:
                         rec["prefersEventIds"].append(eid)
+            for ev in person.get("life_events") or []:
+                if not isinstance(ev, dict):
+                    continue
+                typ = str(ev.get("type") or "other")
+                eid = add_event(events, citations, sources_index, person["id"], ev, typ)
+                if eid:
+                    rec["prefersEventIds"].append(eid)
             for src in person.get("sources") or []:
                 add_source_citation(
                     sources_index,

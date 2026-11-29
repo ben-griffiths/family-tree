@@ -7,6 +7,7 @@ import { pairKey, parentKey, toChartData, weakest, type Model } from '../data/mo
 import { CONFIDENCE_HELP, CONFIDENCE_LABEL, escapeHtml, lifeSpan } from '../data/format'
 import type { Confidence } from '../data/types'
 import { Legend } from '../components/Legend'
+import { iconSvg } from '../components/LifeIcon'
 
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const transition = () => (reducedMotion() ? 0 : 650)
@@ -71,6 +72,10 @@ function cardHtml(model: Model, d: TD): string {
   const p = model.people.get(d.data.id)
   if (!p) return ''
   const name = escapeHtml(p.name)
+  const about =
+    !p.living && (p.tagline || (p.icon && p.icon !== 'unknown'))
+      ? `<span class="pcard__about">${iconSvg(p.icon, 12)}${p.tagline ? `<span class="pcard__tag">${escapeHtml(p.tagline)}</span>` : ''}</span>`
+      : ''
   const isPhoto = p.portraitKind === 'photograph'
   const alt = escapeHtml(
     p.portraitAlt ||
@@ -102,6 +107,7 @@ function cardHtml(model: Model, d: TD): string {
       <span class="pcard__text">
         <span class="pcard__name">${name}</span>
         <span class="pcard__meta">${escapeHtml(lifeSpan(p))}</span>
+        ${about}
       </span>
       <span class="pcard__marks">${badge}${pip}${dup}${illus}</span>
     </div>`
@@ -170,7 +176,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
       .createChart(cont, toChartData(model) as unknown as f3.Data)
       .setTransitionTime(transition())
       .setCardXSpacing(250)
-      .setCardYSpacing(150)
+      .setCardYSpacing(170)
       .setShowSiblingsOfMain(true)
       .setSingleParentEmptyCard(false)
 
@@ -178,7 +184,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
 
     chart
       .setCardHtml()
-      .setCardDim({ w: 220, h: 68 })
+      .setCardDim({ w: 228, h: 90 })
       .setCardInnerHtmlCreator((d) => cardHtml(model, d as unknown as TD))
       .setOnCardClick((_e: MouseEvent, d: TD) => onOpenRef.current(d.data.id))
       .setOnCardUpdate(function (this: HTMLElement, d: TD) {

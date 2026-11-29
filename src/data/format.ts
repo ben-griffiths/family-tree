@@ -25,6 +25,7 @@ export const EVENT_LABEL: Record<string, string> = {
   occupation: 'Occupation',
   immigration: 'Moved',
   military: 'Military service',
+  naturalisation: 'Naturalised',
   other: 'Event',
 }
 

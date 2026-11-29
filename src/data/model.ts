@@ -66,6 +66,9 @@ export interface Person {
   relationshipToBen: string
   notes?: string
   occupation?: string
+  tagline?: string
+  icon?: string
+  story?: string
   /** Layout-only guess used to place partners left or right. Never displayed. */
   layoutGender: 'M' | 'F'
   events: LifeEvent[]
@@ -170,6 +173,9 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
       relationshipToBen: p.relationshipToFocus ?? '',
       notes: living ? undefined : p.notesPublic,
       occupation: living ? undefined : p.occupation,
+      tagline: living ? undefined : p.tagline,
+      icon: living ? undefined : p.icon,
+      story: living ? undefined : p.story,
       layoutGender: 'M',
       events: [],
       birthYear: null,
@@ -198,7 +204,25 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     }
   }
   for (const person of people.values()) {
-    person.events.sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))
+    const typeOrder: Record<string, number> = {
+      birth: 0,
+      baptism: 1,
+      census: 2,
+      occupation: 3,
+      marriage: 4,
+      immigration: 5,
+      naturalisation: 6,
+      military: 7,
+      other: 8,
+      death: 9,
+      burial: 10,
+    }
+    person.events.sort((a, b) => {
+      const ya = a.year ?? 9999
+      const yb = b.year ?? 9999
+      if (ya !== yb) return ya - yb
+      return (typeOrder[a.type] ?? 8) - (typeOrder[b.type] ?? 8)
+    })
     person.birthYear =
       person.events.find((e) => e.type === 'birth')?.year ?? person.events.find((e) => e.type === 'baptism')?.year ?? null
     person.deathYear =

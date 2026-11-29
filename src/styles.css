@@ -579,14 +579,15 @@ a {
 }
 
 .pcard {
-  width: 220px;
-  height: 68px;
+  width: 228px;
+  height: 90px;
   display: grid;
   grid-template-columns: 44px 1fr;
   grid-template-rows: 1fr auto;
   column-gap: 10px;
-  align-items: center;
-  padding: 8px 10px 6px 10px;
+  align-items: start;
+  padding: 8px 10px 8px 10px;
+  position: relative;
   background: var(--stock);
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);
@@ -596,6 +597,7 @@ a {
 
 .pcard__mono {
   grid-row: 1 / span 2;
+  align-self: center;
   width: 44px;
   height: 44px;
   border-radius: 50%;
@@ -619,7 +621,9 @@ a {
 .pcard__text {
   min-width: 0;
   display: grid;
-  align-self: end;
+  align-self: center;
+  padding-right: 8px;
+  gap: 1px;
 }
 
 .pcard__name {
@@ -641,8 +645,34 @@ a {
   display: flex;
   gap: 5px;
   align-items: center;
+  justify-self: end;
   align-self: start;
+  margin-top: 0;
+}
+
+.pcard__about {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   margin-top: 3px;
+  color: var(--muted);
+}
+
+.pcard__about .life-icon {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.pcard__tag {
+  font-family: var(--sans);
+  font-size: 0.6875rem;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pcard__illus {
@@ -989,6 +1019,178 @@ a {
   grid-row: 1;
   grid-column: 2;
   align-self: start;
+}
+
+
+.drawer__tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-family: var(--sans);
+  font-size: 0.875rem;
+  color: var(--ink-soft);
+  letter-spacing: 0.01em;
+}
+
+.drawer__tag .life-icon {
+  color: var(--ink);
+}
+
+.drawer__story {
+  max-width: 42ch;
+  display: grid;
+  gap: 0.7em;
+}
+
+.drawer__story p {
+  font-size: 1.02rem;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.lifeline {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+}
+
+.lifeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  padding: 0 0 14px 0;
+}
+
+.lifeline li:last-child {
+  padding-bottom: 0;
+}
+
+.lifeline li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: 22px;
+  bottom: 0;
+  width: 1px;
+  background: var(--rule);
+}
+
+.lifeline__mark {
+  grid-row: 1 / span 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-content: center;
+  background: var(--stock);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--ink-soft);
+  z-index: 1;
+}
+
+.lifeline__type {
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-top: 2px;
+}
+
+.lifeline__date {
+  font-size: 0.95rem;
+  line-height: 1.3;
+  justify-self: end;
+  grid-column: 2;
+  grid-row: 1;
+  padding-top: 0;
+  color: var(--ink);
+}
+
+.lifeline li {
+  grid-template-columns: 28px 1fr auto;
+}
+
+.lifeline__type {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.lifeline__date {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  font-variant-numeric: lining-nums;
+  font-size: 0.875rem;
+  color: var(--ink-soft);
+}
+
+.lifeline__detail {
+  grid-column: 2 / span 2;
+  grid-row: 2;
+  font-size: 0.95rem;
+  line-height: 1.4;
+  color: var(--ink);
+  padding-top: 1px;
+}
+
+.sources-fold {
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+
+.sources-fold summary {
+  font-family: var(--sans);
+  font-size: 0.875rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+  list-style: none;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+
+.sources-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.sources-fold summary::before {
+  content: "";
+  width: 0.4em;
+  height: 0.4em;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(-45deg);
+  margin-right: 8px;
+  transition: transform 160ms ease;
+}
+
+.sources-fold[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.sources-fold .sources,
+.sources-fold .muted {
+  margin-top: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sources-fold summary::before {
+    transition: none;
+  }
+}
+
+.life-icon-wrap {
+  display: inline-flex;
+  line-height: 0;
+}
+
+.life-icon {
+  display: block;
 }
 
 /* ---------- Forms ---------- */

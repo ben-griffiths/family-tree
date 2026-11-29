@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { siblingsOf, type Link, type Model, type Person } from '../data/model'
+import { siblingsOf, type Link, type Model, type Person, type LifeEvent } from '../data/model'
 import { EVENT_LABEL, clean, formatEventDate, lifeSpan } from '../data/format'
 import { hrefFor, type ViewName } from '../App'
 import { Badge, Monogram } from './bits'
+import { LifeIcon, eventIconName } from './LifeIcon'
 
 interface Props {
   model: Model
@@ -65,6 +66,12 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
             <div>
               <h2 id="drawer-name">{person.name}</h2>
               <p className="drawer__span">{lifeSpan(person)}</p>
+              {!person.living && (person.tagline || person.icon) && (
+                <p className="drawer__tag">
+                  <LifeIcon name={person.icon} size={14} />
+                  {person.tagline ? <span>{clean(person.tagline)}</span> : null}
+                </p>
+              )}
               {person.relationshipToBen && (
                 <p className="drawer__rel">
                   <span className="muted">Relationship to Ben:</span> {clean(person.relationshipToBen)}
@@ -110,24 +117,15 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
                 Living. Only the name and family links are shown for living people.
               </p>
             ) : (
-              <LifeEvents person={person} />
-            )}
-
-            {!person.living && (person.occupation || person.notes) && (
-              <section>
-                {person.occupation && (
-                  <>
-                    <h3>Occupation</h3>
-                    <p>{clean(person.occupation)}</p>
-                  </>
+              <>
+                {person.story && (
+                  <section className="drawer__story">
+                    <h3 className="visually-hidden">About</h3>
+                    <p>{clean(person.story)}</p>
+                  </section>
                 )}
-                {person.notes && (
-                  <>
-                    <h3>Research note</h3>
-                    <p className="drawer__note">{clean(person.notes)}</p>
-                  </>
-                )}
-              </section>
+                <LifeTimeline person={person} />
+              </>
             )}
 
             <Family model={model} person={person} onOpen={onOpen} />
@@ -140,29 +138,34 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
   )
 }
 
-function LifeEvents({ person }: { person: Person }) {
-  if (person.events.length === 0) {
-    return (
-      <section>
-        <h3>Life events</h3>
-        <p className="muted">No dated events are recorded yet.</p>
-      </section>
-    )
-  }
+function LifeTimeline({ person }: { person: Person }) {
+  if (person.events.length === 0) return null
   return (
     <section>
       <h3>Life events</h3>
-      <ol className="events">
+      <ol className="lifeline">
         {person.events.map((e) => (
-          <li key={e.id}>
-            <span className="events__type">{EVENT_LABEL[e.type] ?? e.type}</span>
-            <span className="events__date">{formatEventDate(e)}</span>
-            {e.place?.display && <span className="events__place">{clean(e.place.display)}</span>}
-            <Badge level={e.confidence} />
-          </li>
+          <TimelineRow key={e.id} event={e} />
         ))}
       </ol>
     </section>
+  )
+}
+
+function TimelineRow({ event }: { event: LifeEvent }) {
+  const label = EVENT_LABEL[event.type] ?? event.type
+  const place = event.place?.display ? clean(event.place.display) : ''
+  const summary = event.summary ? clean(event.summary) : ''
+  const detail = [summary, place].filter(Boolean).join(', ')
+  return (
+    <li>
+      <span className="lifeline__mark" aria-hidden="true">
+        <LifeIcon name={eventIconName(event.type)} size={14} />
+      </span>
+      <span className="lifeline__type">{label}</span>
+      <span className="lifeline__date">{formatEventDate(event)}</span>
+      {detail ? <span className="lifeline__detail">{detail}</span> : null}
+    </li>
   )
 }
 
@@ -175,7 +178,6 @@ function Family({ model, person, onOpen }: { model: Model; person: Person; onOpe
     { title: 'Siblings', links: null, people: siblings },
     { title: 'Other family links', links: [...person.otherParents, ...person.otherChildren] },
   ]
-  // Co-parents with no recorded partnership.
   const coParents = new Set<string>()
   for (const c of person.children) {
     const child = model.people.get(c.personId)
@@ -262,33 +264,27 @@ function Family({ model, person, onOpen }: { model: Model; person: Person; onOpe
 }
 
 function Sources({ person }: { person: Person }) {
-  if (person.citations.length === 0) {
-    return (
-      <section>
-        <h3>Sources</h3>
-        <p className="muted">No sources are cited yet.</p>
-      </section>
-    )
-  }
   return (
-    <section>
-      <h3>
-        Sources <span className="count">{person.citations.length}</span>
-      </h3>
-      <ul className="sources">
-        {person.citations.map(({ citation, source }) => (
-          <li key={citation.id}>
-            <span className="sources__title">{clean(source?.title ?? citation.sourceId)}</span>
-            <span className="sources__claim">
-              {citation.claim === 'person'
-                ? 'Identity'
-                : clean(citation.claim).charAt(0).toUpperCase() + clean(citation.claim).slice(1)}
-              {source?.kind ? `, ${source.kind.replace(/_/g, ' ')}` : ''}
-            </span>
-            {citation.confidence && <Badge level={citation.confidence} />}
-          </li>
-        ))}
-      </ul>
-    </section>
+    <details className="sources-fold">
+      <summary>Sources and confidence</summary>
+      {person.citations.length === 0 ? (
+        <p className="muted">No sources are cited yet.</p>
+      ) : (
+        <ul className="sources">
+          {person.citations.map(({ citation, source }) => (
+            <li key={citation.id}>
+              <span className="sources__title">{clean(source?.title ?? citation.sourceId)}</span>
+              <span className="sources__claim">
+                {citation.claim === 'person'
+                  ? 'Identity'
+                  : clean(citation.claim).charAt(0).toUpperCase() + clean(citation.claim).slice(1)}
+                {source?.kind ? `, ${source.kind.replace(/_/g, ' ')}` : ''}
+              </span>
+              {citation.confidence && <Badge level={citation.confidence} />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   )
 }
