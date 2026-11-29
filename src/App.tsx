@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { buildModel, type Model } from './data/model'
+import type { RawTree } from './data/types'
+import { Header } from './components/Header'
+import { PersonDrawer } from './components/PersonDrawer'
+import { FocusTrail } from './components/FocusTrail'
+import { PasswordGate } from './components/PasswordGate'
+import { FamilyView } from './views/FamilyView'
+import { ListView } from './views/ListView'
+import { TimelineView } from './views/TimelineView'
+import { FanView } from './views/FanView'
+import {
+  forgetRemembered,
+  tryRemembered,
+  unlockWithPassword,
+  type EncryptedBundle,
+} from './crypto/unlock'
+
+export type ViewName = 'family' | 'fan' | 'timeline' | 'list'
+export const VIEWS: { id: ViewName; label: string }[] = [
+  { id: 'family', label: 'Family' },
+  { id: 'fan', label: 'Fan chart' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'list', label: 'List' },
+]
+
+const BASE = import.meta.env.BASE_URL
+
+function parseHash(): { view: ViewName; id: string | null } {
+  const [, v, id] = location.hash.split('/')
+  const view = (VIEWS.some((x) => x.id === v) ? v : 'family') as ViewName
+  return { view, id: id ? decodeURIComponent(id) : null }
+}
+
+export function hrefFor(view: ViewName, id: string) {
+  return `#/${view}/${encodeURIComponent(id)}`
+}
+
+type Phase = 'loading' | 'locked' | 'ready' | 'error'
+
+export default function App() {
+  const [phase, setPhase] = useState<Phase>('loading')
+  const [bundle, setBundle] = useState<EncryptedBundle | null>(null)
+  const [model, setModel] = useState<Model | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [gateError, setGateError] = useState<string | null>(null)
+  const [route, setRoute] = useState(parseHash)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [trail, setTrail] = useState<string[]>([])
+
+  const applyUnlocked = useCallback((tree: unknown, portraitIds: string[]) => {
+    const model = buildModel(tree as RawTree, new Set(portraitIds))
+    setModel(model)
+    setPhase('ready')
+    setGateError(null)
+  }, [])
+
+  useEffect(() => {
+    const load = async () => {
+      const res = await fetch(`${BASE}data/tree.enc.json`)
+      if (!res.ok) throw new Error(`The locked family data could not be loaded (HTTP ${res.status}).`)
+      const enc = (await res.json()) as EncryptedBundle
+      if (!enc?.ciphertext || !enc.salt || !enc.iv) {
+        throw new Error('The locked family data is not in the expected form.')
+      }
+      setBundle(enc)
+      const remembered = await tryRemembered(enc)
+      if (remembered) {
+        const ids = remembered.portraits?.ids ?? []
+        applyUnlocked(remembered.tree, ids)
+        return
+      }
+      setPhase('locked')
+    }
+    load().catch((e: unknown) => {
+      setError(e instanceof Error ? e.message : String(e))
+      setPhase('error')
+    })
+  }, [applyUnlocked])
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash())
+    addEventListener('hashchange', onHash)
+    return () => removeEventListener('hashchange', onHash)
+  }, [])
+
+  const focusId = model && route.id && model.people.has(route.id) ? route.id : (model?.focusPersonId ?? null)
+
+  useEffect(() => {
+    if (!focusId) return
+    setTrail((t) => [...t.filter((x) => x !== focusId), focusId].slice(-6))
+  }, [focusId])
+
+  useEffect(() => {
+    if (model) document.title = model.title
+  }, [model])
+
+  const go = useCallback((view: ViewName, id: string) => {
+    const next = hrefFor(view, id)
+    if (location.hash !== next) location.hash = next
+  }, [])
+
+  const makeFocus = useCallback((id: string) => go(route.view, id), [go, route.view])
+  const openPerson = useCallback((id: string) => setSelected(id), [])
+  const closePerson = useCallback(() => setSelected(null), [])
+
+  const handleUnlock = useCallback(
+    async (password: string, remember: boolean) => {
+      if (!bundle) return
+      setGateError(null)
+      try {
+        const unlocked = await unlockWithPassword(bundle, password, remember)
+        applyUnlocked(unlocked.tree, unlocked.portraits?.ids ?? [])
+      } catch {
+        setGateError('That password did not unlock the tree.')
+      }
+    },
+    [bundle, applyUnlocked],
+  )
+
+  const handleLock = useCallback(() => {
+    forgetRemembered()
+    setModel(null)
+    setSelected(null)
+    setTrail([])
+    setGateError(null)
+    setPhase('locked')
+    document.title = 'Family tree'
+  }, [])
+
+  const view = useMemo(() => {
+    if (!model || !focusId) return null
+    const props = { model, focusId, onOpen: openPerson, onFocus: makeFocus, selectedId: selected }
+    switch (route.view) {
+      case 'fan':
+        return <FanView {...props} />
+      case 'timeline':
+        return <TimelineView {...props} />
+      case 'list':
+        return <ListView {...props} />
+      default:
+        return <FamilyView {...props} />
+    }
+  }, [model, focusId, route.view, openPerson, makeFocus, selected])
+
+  if (phase === 'error') {
+    return (
+      <main className="state-message">
+        <h1>The family tree did not load</h1>
+        <p>{error} Reload the page, or check that the locked data file was published with the site.</p>
+      </main>
+    )
+  }
+
+  if (phase === 'loading') {
+    return (
+      <main className="state-message" aria-busy="true">
+        <p>Opening the family atlas</p>
+      </main>
+    )
+  }
+
+  if (phase === 'locked') {
+    return <PasswordGate error={gateError} onUnlock={handleUnlock} />
+  }
+
+  if (!model || !focusId) {
+    return (
+      <main className="state-message" aria-busy="true">
+        <p>Opening the family atlas</p>
+      </main>
+    )
+  }
+
+  return (
+    <div className="app" data-view={route.view}>
+      <Header
+        model={model}
+        view={route.view}
+        focusId={focusId}
+        onViewChange={closePerson}
+        onLock={handleLock}
+        onPick={(id) => {
+          go(route.view === 'list' ? 'family' : route.view, id)
+          setSelected(id)
+        }}
+      />
+      <FocusTrail model={model} trail={trail} focusId={focusId} view={route.view} />
+      <main className="stage" id="main">
+        {view}
+      </main>
+      <PersonDrawer
+        model={model}
+        personId={selected}
+        focusId={focusId}
+        view={route.view}
+        onClose={closePerson}
+        onOpen={openPerson}
+        onFocus={(id) => {
+          makeFocus(id)
+        }}
+      />
+    </div>
+  )
+}
+
+export interface ViewProps {
+  model: Model
+  focusId: string
+  selectedId: string | null
+  onOpen: (id: string) => void
+  onFocus: (id: string) => void
+}

@@ -1,0 +1,283 @@
+import { useEffect, useRef } from 'react'
+import { siblingsOf, type Link, type Model, type Person } from '../data/model'
+import { EVENT_LABEL, clean, formatEventDate, lifeSpan } from '../data/format'
+import { hrefFor, type ViewName } from '../App'
+import { Badge, Monogram } from './bits'
+
+interface Props {
+  model: Model
+  personId: string | null
+  focusId: string
+  view: ViewName
+  onClose: () => void
+  onOpen: (id: string) => void
+  onFocus: (id: string) => void
+}
+
+const KIND_NOTE: Record<string, string> = {
+  step: 'step',
+  adoptive: 'adoptive',
+  foster: 'foster',
+  guardian: 'guardian',
+  partner: 'partner',
+  marriage: 'marriage',
+  civil_partnership: 'civil partnership',
+  separated: 'separated',
+}
+
+/**
+ * Person record. A non-modal dialog: the tree stays usable beside it on wide
+ * screens; on narrow screens it is styled as a bottom sheet.
+ */
+export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, onFocus }: Props) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const person = personId ? model.people.get(personId) : undefined
+
+  useEffect(() => {
+    const d = ref.current
+    if (!d) return
+    if (person && !d.open) {
+      d.show()
+      closeRef.current?.focus({ preventScroll: true })
+    } else if (!person && d.open) {
+      d.close()
+    }
+    if (person) d.querySelector('.drawer__body')?.scrollTo({ top: 0 })
+  }, [person])
+
+  useEffect(() => {
+    if (!person) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [person, onClose])
+
+  return (
+    <dialog ref={ref} className="drawer" aria-labelledby="drawer-name" onClose={onClose}>
+      {person && (
+        <>
+          <div className="drawer__grip" aria-hidden="true" />
+          <header className="drawer__head">
+            <Monogram person={person} size="lg" />
+            <div>
+              <h2 id="drawer-name">{person.name}</h2>
+              <p className="drawer__span">{lifeSpan(person)}</p>
+              {person.relationshipToBen && (
+                <p className="drawer__rel">
+                  <span className="muted">Relationship to Ben:</span> {clean(person.relationshipToBen)}
+                </p>
+              )}
+            </div>
+            <button ref={closeRef} type="button" className="icon-btn drawer__close" onClick={onClose} aria-label="Close record">
+              <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+                <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </button>
+          </header>
+
+          <div className="drawer__body">
+            <div className="drawer__actions">
+              {person.id !== focusId ? (
+                <button type="button" className="btn btn--primary" onClick={() => onFocus(person.id)}>
+                  Centre on {person.given || person.name}
+                </button>
+              ) : (
+                <p className="muted">The {view === 'list' ? 'list' : 'chart'} is centred on this person.</p>
+              )}
+              {view !== 'timeline' && !person.living && (
+                <a className="btn" href={hrefFor('timeline', person.id)}>
+                  See on the timeline
+                </a>
+              )}
+            </div>
+
+            {person.altNames.length > 0 && (
+              <section>
+                <h3>Also recorded as</h3>
+                <ul className="plain">
+                  {person.altNames.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {person.living ? (
+              <p className="drawer__living">
+                Living. Only the name and family links are shown for living people.
+              </p>
+            ) : (
+              <LifeEvents person={person} />
+            )}
+
+            {!person.living && (person.occupation || person.notes) && (
+              <section>
+                {person.occupation && (
+                  <>
+                    <h3>Occupation</h3>
+                    <p>{clean(person.occupation)}</p>
+                  </>
+                )}
+                {person.notes && (
+                  <>
+                    <h3>Research note</h3>
+                    <p className="drawer__note">{clean(person.notes)}</p>
+                  </>
+                )}
+              </section>
+            )}
+
+            <Family model={model} person={person} onOpen={onOpen} />
+
+            {!person.living && <Sources person={person} />}
+          </div>
+        </>
+      )}
+    </dialog>
+  )
+}
+
+function LifeEvents({ person }: { person: Person }) {
+  if (person.events.length === 0) {
+    return (
+      <section>
+        <h3>Life events</h3>
+        <p className="muted">No dated events are recorded yet.</p>
+      </section>
+    )
+  }
+  return (
+    <section>
+      <h3>Life events</h3>
+      <ol className="events">
+        {person.events.map((e) => (
+          <li key={e.id}>
+            <span className="events__type">{EVENT_LABEL[e.type] ?? e.type}</span>
+            <span className="events__date">{formatEventDate(e)}</span>
+            {e.place?.display && <span className="events__place">{clean(e.place.display)}</span>}
+            <Badge level={e.confidence} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+function Family({ model, person, onOpen }: { model: Model; person: Person; onOpen: (id: string) => void }) {
+  const siblings = siblingsOf(model, person)
+  const groups: { title: string; links: Link[] | null; people?: Person[] }[] = [
+    { title: 'Parents', links: person.parents },
+    { title: person.partners.length === 1 ? 'Partner' : 'Partners', links: person.partners },
+    { title: 'Children', links: person.children },
+    { title: 'Siblings', links: null, people: siblings },
+    { title: 'Other family links', links: [...person.otherParents, ...person.otherChildren] },
+  ]
+  // Co-parents with no recorded partnership.
+  const coParents = new Set<string>()
+  for (const c of person.children) {
+    const child = model.people.get(c.personId)
+    child?.parents.forEach((p) => p.personId !== person.id && coParents.add(p.personId))
+  }
+  person.partners.forEach((p) => coParents.delete(p.personId))
+
+  return (
+    <section>
+      <h3>Family</h3>
+      {groups.map((g) => {
+        const rows = g.links ?? []
+        const ppl = g.people ?? []
+        if (rows.length === 0 && ppl.length === 0) return null
+        return (
+          <div key={g.title} className="family-group">
+            <h4>{g.title}</h4>
+            <ul className="family-list">
+              {rows.map((l) => {
+                const p = model.people.get(l.personId)
+                if (!p) return null
+                const kind = KIND_NOTE[l.rel.kind]
+                const isOther = g.title === 'Other family links'
+                return (
+                  <li key={`${l.rel.id}-${p.id}`}>
+                    <button type="button" className="person-chip" onClick={() => onOpen(p.id)}>
+                      <Monogram person={p} size="sm" />
+                      <span className="person-chip__name">{p.name}</span>
+                      <span className="person-chip__years">
+                        {lifeSpan(p)}
+                        {kind && (isOther || g.title.startsWith('Partner')) ? `, ${kind}` : ''}
+                        {isOther ? (person.otherParents.includes(l) ? ' parent' : ' child') : ''}
+                      </span>
+                    </button>
+                    <Badge level={l.confidence} />
+                  </li>
+                )
+              })}
+              {ppl.map((p) => (
+                <li key={p.id}>
+                  <button type="button" className="person-chip" onClick={() => onOpen(p.id)}>
+                    <Monogram person={p} size="sm" />
+                    <span className="person-chip__name">{p.name}</span>
+                    <span className="person-chip__years">{lifeSpan(p)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      })}
+      {coParents.size > 0 && (
+        <div className="family-group">
+          <h4>Other parent of their children</h4>
+          <ul className="family-list">
+            {[...coParents].map((id) => {
+              const p = model.people.get(id)!
+              return (
+                <li key={id}>
+                  <button type="button" className="person-chip" onClick={() => onOpen(id)}>
+                    <Monogram person={p} size="sm" />
+                    <span className="person-chip__name">{p.name}</span>
+                    <span className="person-chip__years">No partnership recorded</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Sources({ person }: { person: Person }) {
+  if (person.citations.length === 0) {
+    return (
+      <section>
+        <h3>Sources</h3>
+        <p className="muted">No sources are cited yet.</p>
+      </section>
+    )
+  }
+  return (
+    <section>
+      <h3>
+        Sources <span className="count">{person.citations.length}</span>
+      </h3>
+      <ul className="sources">
+        {person.citations.map(({ citation, source }) => (
+          <li key={citation.id}>
+            <span className="sources__title">{clean(source?.title ?? citation.sourceId)}</span>
+            <span className="sources__claim">
+              {citation.claim === 'person'
+                ? 'Identity'
+                : clean(citation.claim).charAt(0).toUpperCase() + clean(citation.claim).slice(1)}
+              {source?.kind ? `, ${source.kind.replace(/_/g, ' ')}` : ''}
+            </span>
+            {citation.confidence && <Badge level={citation.confidence} />}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

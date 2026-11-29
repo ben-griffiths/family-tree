@@ -1,0 +1,60 @@
+name: Build and deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The plaintext tree is not in the repository. The committed file is
+      # public/data/tree.enc.json (AES-GCM). npm run build runs the privacy
+      # check before and after Vite; a leak or a missing ciphertext fails the job.
+      - run: npm ci
+      - run: npm run build
+      - name: Refuse plaintext tree in the built site
+        run: |
+          set -e
+          if [ -f dist/data/tree.json ]; then
+            echo "Plaintext tree.json must not be deployed." >&2
+            exit 1
+          fi
+          if [ ! -f dist/data/tree.enc.json ]; then
+            echo "Missing encrypted bundle dist/data/tree.enc.json." >&2
+            exit 1
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

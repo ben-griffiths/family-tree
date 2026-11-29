@@ -1,0 +1,330 @@
+// Builds an indexed, read-only model from the published tree, and enforces
+// the display-side privacy rules that the build-time check cannot see
+// (for example: never attach citations or portraits to a living person).
+
+import type {
+  Confidence,
+  RawCitation,
+  RawEvent,
+  RawRelationship,
+  RawSource,
+  RawTree,
+} from './types'
+
+export const CONFIDENCE_ORDER: Confidence[] = ['proven_certificate', 'index_match', 'possible', 'disputed']
+
+export function normaliseConfidence(c: string | undefined | null): Confidence {
+  return (CONFIDENCE_ORDER as string[]).includes(c ?? '') ? (c as Confidence) : 'possible'
+}
+
+/** The weaker (less certain) of a set of confidence levels. */
+export function weakest(levels: (Confidence | undefined)[]): Confidence {
+  let worst = 0
+  let any = false
+  for (const l of levels) {
+    if (!l) continue
+    any = true
+    worst = Math.max(worst, CONFIDENCE_ORDER.indexOf(normaliseConfidence(l)))
+  }
+  return any ? CONFIDENCE_ORDER[worst] : 'possible'
+}
+
+export interface Link {
+  personId: string
+  rel: RawRelationship
+  confidence: Confidence
+}
+
+export interface LifeEvent extends RawEvent {
+  year: number | null
+  confidence: Confidence
+}
+
+export interface CitationView {
+  citation: RawCitation
+  source: RawSource | undefined
+}
+
+export interface Person {
+  id: string
+  name: string
+  given: string
+  surname: string
+  initials: string
+  altNames: string[]
+  searchText: string
+  living: boolean
+  generation: number
+  line: string
+  relationshipToBen: string
+  notes?: string
+  occupation?: string
+  /** Layout-only guess used to place partners left or right. Never displayed. */
+  layoutGender: 'M' | 'F'
+  events: LifeEvent[]
+  birthYear: number | null
+  deathYear: number | null
+  parents: Link[]
+  children: Link[]
+  partners: Link[]
+  /** Links kept out of the main pedigree, such as step-parents. */
+  otherParents: Link[]
+  otherChildren: Link[]
+  citations: CitationView[]
+  portrait: string | null
+  /** Weakest confidence across this person's recorded relationships, for the small badge only. */
+  weakestLink: Confidence | null
+}
+
+export interface Model {
+  title: string
+  focusPersonId: string
+  generatedAt: string
+  people: Map<string, Person>
+  list: Person[]
+  /** Pairs drawn as partners only because they share a child; no partnership is recorded. */
+  inferredPairs: Set<string>
+  partnershipConfidence: Map<string, Confidence>
+  parentConfidence: Map<string, Confidence>
+}
+
+export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
+export const parentKey = (parent: string, child: string) => `${parent}>${child}`
+
+const MALE = new Set(['father', 'brother', 'son', 'uncle', 'husband', 'nephew', 'self', 'boyfriend', 'grandson'])
+const FEMALE = new Set(['mother', 'sister', 'daughter', 'aunt', 'wife', 'niece', 'girlfriend', 'granddaughter'])
+
+function genderFromLabel(label: string): 'M' | 'F' | null {
+  const read = (s: string) => {
+    // Only words after the last possessive describe this person ("Lee's stepdaughter").
+    const parts = s.split(/['’]s\b/)
+    const tail = parts[parts.length - 1]
+    const words = tail.toLowerCase().split(/[^a-z]+/).filter(Boolean)
+    let found: 'M' | 'F' | null = null
+    for (let w of words) {
+      w = w.replace(/^(step|grand|half)+/, '')
+      if (MALE.has(w)) found = 'M'
+      else if (FEMALE.has(w)) found = 'F'
+    }
+    return found
+  }
+  const paren = label.indexOf('(')
+  const main = paren >= 0 ? label.slice(0, paren) : label
+  const inner = paren >= 0 ? label.slice(paren + 1).replace(/\)$/, '') : ''
+  return read(main) ?? (inner ? read(inner) : null)
+}
+
+function eventYear(e: RawEvent): number | null {
+  if (typeof e.date?.year === 'number') return e.date.year
+  const iso = e.date?.iso ?? e.date?.isoStart ?? null
+  if (iso && /^\d{4}/.test(iso)) return Number(iso.slice(0, 4))
+  return null
+}
+
+function initialsOf(given: string, surname: string, display: string): string {
+  const g = given.trim().match(/[A-Za-zÀ-ɏ]/)?.[0] ?? ''
+  const s = surname.trim().match(/[A-Za-zÀ-ɏ]/)?.[0] ?? ''
+  const out = (g + s).toUpperCase()
+  return out || display.trim().charAt(0).toUpperCase() || '?'
+}
+
+export function buildModel(raw: RawTree, portraitIds: Set<string>): Model {
+  const people = new Map<string, Person>()
+  const sourcesById = new Map(raw.sources.map((s) => [s.id, s]))
+  const citationsById = new Map(raw.citations.map((c) => [c.id, c]))
+
+  for (const p of raw.people) {
+    const preferred = p.names.find((n) => n.type === 'preferred') ?? p.names[0] ?? {}
+    const given = preferred.given ?? ''
+    const surname = preferred.surname ?? ''
+    const name = preferred.display ?? [given, surname].filter(Boolean).join(' ') ?? 'Unnamed'
+    const living = p.living || p.privacy === 'minimal'
+    const altNames = living
+      ? []
+      : p.names
+          .filter((n) => n !== preferred)
+          .map((n) => n.display ?? [n.given, n.surname].filter(Boolean).join(' '))
+          .filter(Boolean)
+    people.set(p.id, {
+      id: p.id,
+      name: name || 'Unnamed',
+      given,
+      surname,
+      initials: initialsOf(given, surname, name),
+      altNames,
+      searchText: [name, ...altNames].join(' ').toLowerCase(),
+      living,
+      generation: p.generation ?? 0,
+      line: p.line ?? '',
+      relationshipToBen: p.relationshipToFocus ?? '',
+      notes: living ? undefined : p.notesPublic,
+      occupation: living ? undefined : p.occupation,
+      layoutGender: 'M',
+      events: [],
+      birthYear: null,
+      deathYear: null,
+      parents: [],
+      children: [],
+      partners: [],
+      otherParents: [],
+      otherChildren: [],
+      citations: [],
+      portrait: !living && portraitIds.has(p.id) ? `portraits/${p.id}.webp` : null,
+      weakestLink: null,
+    })
+  }
+
+  // Events: attach to deceased people only.
+  for (const e of raw.events) {
+    const year = eventYear(e)
+    for (const pid of e.personIds) {
+      const person = people.get(pid)
+      if (!person || person.living) continue
+      person.events.push({ ...e, year, confidence: normaliseConfidence(e.confidence) })
+    }
+  }
+  for (const person of people.values()) {
+    person.events.sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))
+    person.birthYear =
+      person.events.find((e) => e.type === 'birth')?.year ?? person.events.find((e) => e.type === 'baptism')?.year ?? null
+    person.deathYear =
+      person.events.find((e) => e.type === 'death')?.year ?? person.events.find((e) => e.type === 'burial')?.year ?? null
+  }
+
+  // Relationships.
+  const partnershipConfidence = new Map<string, Confidence>()
+  const parentConfidence = new Map<string, Confidence>()
+  for (const r of raw.relationships) {
+    const confidence = normaliseConfidence(r.confidence)
+    if (r.type === 'partnership') {
+      const [a, b] = r.participants.map((x) => x.personId)
+      const pa = people.get(a)
+      const pb = people.get(b)
+      if (!pa || !pb) continue
+      pa.partners.push({ personId: b, rel: r, confidence })
+      pb.partners.push({ personId: a, rel: r, confidence })
+      partnershipConfidence.set(pairKey(a, b), confidence)
+    } else if (r.type === 'parent_child') {
+      const parents = r.participants.filter((x) => x.role !== 'child').map((x) => x.personId)
+      const kids = r.participants.filter((x) => x.role === 'child').map((x) => x.personId)
+      const displayed = r.preferredDisplay !== false && (r.kind === 'biological' || r.kind === 'adoptive' || r.kind === 'unknown')
+      for (const parentId of parents) {
+        for (const childId of kids) {
+          const parent = people.get(parentId)
+          const child = people.get(childId)
+          if (!parent || !child) continue
+          if (displayed && child.parents.length < 2) {
+            child.parents.push({ personId: parentId, rel: r, confidence })
+            parent.children.push({ personId: childId, rel: r, confidence })
+            parentConfidence.set(parentKey(parentId, childId), confidence)
+          } else {
+            child.otherParents.push({ personId: parentId, rel: r, confidence })
+            parent.otherChildren.push({ personId: childId, rel: r, confidence })
+          }
+        }
+      }
+    }
+  }
+
+  // Citations: event citations plus person-level citations (id "c-<personId>-person-...").
+  // Never attached to living people.
+  const personCitationPrefix = new Map<string, string>()
+  for (const id of people.keys()) personCitationPrefix.set(`c-${id}-person-`, id)
+  for (const person of people.values()) {
+    if (person.living) continue
+    const ids = new Set<string>()
+    for (const e of person.events) for (const c of e.citationIds ?? []) ids.add(c)
+    for (const link of [...person.parents, ...person.partners]) for (const c of link.rel.citationIds ?? []) ids.add(c)
+    for (const c of raw.citations) if (c.id.startsWith(`c-${person.id}-person-`)) ids.add(c.id)
+    person.citations = [...ids]
+      .map((id) => citationsById.get(id))
+      .filter((c): c is RawCitation => !!c)
+      .map((citation) => ({ citation, source: sourcesById.get(citation.sourceId) }))
+  }
+
+  // Layout gender: keywords, then propagate across couples, then default.
+  const known = new Map<string, 'M' | 'F'>()
+  for (const p of people.values()) {
+    const g = genderFromLabel(p.relationshipToBen)
+    if (g) known.set(p.id, g)
+  }
+  const couples: [string, string][] = []
+  for (const p of people.values()) for (const l of p.partners) couples.push([p.id, l.personId])
+  for (const p of people.values()) {
+    if (p.parents.length === 2) couples.push([p.parents[0].personId, p.parents[1].personId])
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    for (const [a, b] of couples) {
+      if (known.has(a) && !known.has(b)) known.set(b, known.get(a) === 'M' ? 'F' : 'M')
+      else if (known.has(b) && !known.has(a)) known.set(a, known.get(b) === 'M' ? 'F' : 'M')
+    }
+  }
+  for (const p of people.values()) p.layoutGender = known.get(p.id) ?? 'M'
+
+  // Co-parents with no recorded partnership are drawn as partners so the
+  // pedigree can lay out; the line is styled as "no record", not a confidence level.
+  const inferredPairs = new Set<string>()
+  for (const p of people.values()) {
+    if (p.parents.length !== 2) continue
+    const [a, b] = p.parents.map((l) => l.personId)
+    const key = pairKey(a, b)
+    if (!partnershipConfidence.has(key)) inferredPairs.add(key)
+  }
+
+  for (const p of people.values()) {
+    const all = [...p.parents, ...p.partners, ...p.children].map((l) => l.confidence)
+    p.weakestLink = all.length ? weakest(all) : null
+  }
+
+  const list = [...people.values()].sort((a, b) => a.name.localeCompare(b.name, 'en-GB'))
+
+  return {
+    title: raw.title,
+    focusPersonId: people.has(raw.focusPersonId) ? raw.focusPersonId : list[0]?.id,
+    generatedAt: raw.generatedAt,
+    people,
+    list,
+    inferredPairs,
+    partnershipConfidence,
+    parentConfidence,
+  }
+}
+
+export interface ChartDatum {
+  id: string
+  data: { gender: 'M' | 'F'; 'first name': string; 'last name': string; [k: string]: unknown }
+  rels: { parents: string[]; spouses: string[]; children: string[] }
+}
+
+/** Adapter: our model to family-chart's { id, data, rels } format, with reciprocal links. */
+export function toChartData(model: Model): ChartDatum[] {
+  const spouses = new Map<string, Set<string>>()
+  const addSpouse = (a: string, b: string) => {
+    if (!spouses.has(a)) spouses.set(a, new Set())
+    spouses.get(a)!.add(b)
+  }
+  for (const p of model.people.values()) for (const l of p.partners) addSpouse(p.id, l.personId)
+  for (const key of model.inferredPairs) {
+    const [a, b] = key.split('|')
+    addSpouse(a, b)
+    addSpouse(b, a)
+  }
+  return [...model.people.values()].map((p) => ({
+    id: p.id,
+    data: { gender: p.layoutGender, 'first name': p.given, 'last name': p.surname },
+    rels: {
+      parents: p.parents.map((l) => l.personId),
+      spouses: [...(spouses.get(p.id) ?? [])],
+      children: p.children.map((l) => l.personId),
+    },
+  }))
+}
+
+export function siblingsOf(model: Model, person: Person): Person[] {
+  const ids = new Set<string>()
+  for (const parent of person.parents) {
+    const pp = model.people.get(parent.personId)
+    pp?.children.forEach((c) => c.personId !== person.id && ids.add(c.personId))
+  }
+  return [...ids].map((id) => model.people.get(id)!).filter(Boolean)
+}
