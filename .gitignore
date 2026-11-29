@@ -32,3 +32,4 @@ public/portraits/*.gif
 
 .claude-expand-prompt.txt
 
+expansion-*.json
