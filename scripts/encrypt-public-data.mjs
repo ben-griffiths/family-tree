@@ -6,20 +6,30 @@
  * writes only a ciphertext bundle. The password is taken from
  * FAMILY_TREE_PASSWORD and is never written to disk or printed.
  *
+ * Portraits in --portraits-dir are embedded in the same encrypted payload
+ * so image files are not published as static assets.
+ *
  * Usage:
  *   FAMILY_TREE_PASSWORD=... node scripts/encrypt-public-data.mjs \
  *     --tree path/to/tree.json \
- *     --portraits path/to/manifest.json \
+ *     --portraits-dir path/to/portraits \
  *     --out public/data/tree.enc.json
  */
 import { webcrypto as crypto } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
+import { dirname, resolve, join, extname, basename } from "node:path";
 
 const ITERATIONS = 600_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const KEY_BITS = 256;
+
+const MIME = {
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+};
 
 function arg(name, fallback) {
   const idx = process.argv.indexOf(name);
@@ -58,9 +68,44 @@ function b64(bytes) {
   return Buffer.from(bytes).toString("base64");
 }
 
+function loadPortraits(dirPath, manifestPath) {
+  const portraits = { ids: [], items: {} };
+  let meta = {};
+  if (manifestPath && existsSync(manifestPath)) {
+    const raw = JSON.parse(readFileSync(manifestPath, "utf8"));
+    meta = raw.items || {};
+    if (Array.isArray(raw.ids)) {
+      // ids are completed after files are read
+    }
+  }
+  if (dirPath && existsSync(dirPath)) {
+    const files = readdirSync(dirPath).filter((f) => MIME[extname(f).toLowerCase()]);
+    for (const file of files) {
+      const id = basename(file, extname(file));
+      const ext = extname(file).toLowerCase();
+      const buf = readFileSync(join(dirPath, file));
+      const extra = meta[id] || {};
+      portraits.items[id] = {
+        mime: MIME[ext],
+        data: buf.toString("base64"),
+        kind: extra.kind === "photograph" ? "photograph" : "illustration",
+        credit: extra.credit || "",
+        alt: extra.alt || "",
+      };
+      portraits.ids.push(id);
+    }
+    portraits.ids.sort();
+  } else if (manifestPath && existsSync(manifestPath)) {
+    const raw = JSON.parse(readFileSync(manifestPath, "utf8"));
+    portraits.ids = Array.isArray(raw.ids) ? raw.ids : [];
+  }
+  return portraits;
+}
+
 async function main() {
   const treePath = resolve(arg("--tree", ""));
   const portraitsPath = arg("--portraits", "") ? resolve(arg("--portraits")) : "";
+  const portraitsDir = arg("--portraits-dir", "") ? resolve(arg("--portraits-dir")) : "";
   const outPath = resolve(arg("--out", "public/data/tree.enc.json"));
 
   if (!treePath || !existsSync(treePath)) {
@@ -69,10 +114,7 @@ async function main() {
   }
 
   const tree = JSON.parse(readFileSync(treePath, "utf8"));
-  let portraits = { portraits: [] };
-  if (portraitsPath && existsSync(portraitsPath)) {
-    portraits = JSON.parse(readFileSync(portraitsPath, "utf8"));
-  }
+  const portraits = loadPortraits(portraitsDir, portraitsPath);
 
   const payload = JSON.stringify({ tree, portraits });
   const password = mustPassword();
@@ -104,6 +146,7 @@ async function main() {
     outPath,
     "bytes=" + Buffer.byteLength(JSON.stringify(bundle)),
     "iterations=" + ITERATIONS,
+    "portraits=" + portraits.ids.length,
   );
 }
 

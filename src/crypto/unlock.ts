@@ -10,7 +10,20 @@ export type EncryptedBundle = {
   ciphertext: string
 }
 
-export type UnlockedPortraits = { ids?: string[] }
+export type PortraitKind = 'photograph' | 'illustration'
+
+export type PortraitItem = {
+  mime?: string
+  data?: string
+  kind?: PortraitKind | string
+  credit?: string
+  alt?: string
+}
+
+export type UnlockedPortraits = {
+  ids?: string[]
+  items?: Record<string, PortraitItem>
+}
 
 export type UnlockedData = {
   tree: unknown

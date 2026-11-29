@@ -19,3 +19,9 @@ public/data/tree.json
 tsconfig.tsbuildinfo
 encryption-patch.zip
 
+# Portrait image files must not be committed; they live in the encrypted bundle.
+public/portraits/*.webp
+public/portraits/*.jpg
+public/portraits/*.jpeg
+public/portraits/*.png
+public/portraits/*.gif

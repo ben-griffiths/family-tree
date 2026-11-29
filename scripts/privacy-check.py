@@ -102,6 +102,19 @@ def check_ciphertext(path: Path, errors: list[str], label: str) -> None:
             fail(f"{label}: encrypted bundle still contains plaintext marker {marker}", errors)
 
 
+IMAGE_SUFFIXES = {".webp", ".jpg", ".jpeg", ".png", ".gif", ".avif"}
+
+
+def check_shipped_portraits(root: Path, errors: list[str]) -> None:
+    """Portraits belong in the encrypted bundle, not as static files."""
+    for folder in (root / "public" / "portraits", root / "dist" / "portraits"):
+        if not folder.is_dir():
+            continue
+        for path in folder.rglob("*"):
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+                fail(f"portrait image must not be shipped as a static file: {path.relative_to(root).as_posix()}", errors)
+
+
 def check_repo_files(root: Path, errors: list[str]) -> None:
     skip_dirs = {".git", "node_modules", ".vite"}
     forbidden_plaintext = {
@@ -137,6 +150,7 @@ def main() -> int:
     if (root / "dist" / "index.html").is_file() or dist_enc.is_file():
         check_ciphertext(dist_enc, errors, "dist/data/tree.enc.json")
     check_repo_files(root, errors)
+    check_shipped_portraits(root, errors)
     if errors:
         print("PRIVACY CHECK FAILED:", file=sys.stderr)
         for item in errors:

@@ -2,8 +2,6 @@ import type { Confidence } from '../data/types'
 import type { Person } from '../data/model'
 import { CONFIDENCE_HELP, CONFIDENCE_LABEL } from '../data/format'
 
-const BASE = import.meta.env.BASE_URL
-
 export function Badge({ level, prefix }: { level: Confidence; prefix?: string }) {
   return (
     <span className={`badge badge--${level}`} title={CONFIDENCE_HELP[level]}>
@@ -16,10 +14,19 @@ export function Badge({ level, prefix }: { level: Confidence; prefix?: string })
 export function Monogram({ person, size = 'md' }: { person: Person; size?: 'sm' | 'md' | 'lg' }) {
   // Portraits appear only where they can carry a visible caption (the record panel and canvas cards).
   if (person.portrait && !person.living && size === 'lg') {
+    const isPhoto = person.portraitKind === 'photograph'
+    const alt =
+      person.portraitAlt ||
+      (isPhoto ? `Photograph of ${person.name}` : `Illustrated portrait of ${person.name}`)
+    const caption = isPhoto
+      ? person.portraitCredit
+        ? `Photograph. ${person.portraitCredit}.`
+        : 'Photograph.'
+      : 'Illustrated portrait, not a photograph.'
     return (
       <figure className={`portrait portrait--${size}`}>
-        <img src={`${BASE}${person.portrait}`} alt={`Illustrated portrait of ${person.name}`} loading="lazy" />
-        <figcaption>Illustrated portrait, not a photograph.</figcaption>
+        <img src={person.portrait} alt={alt} loading="lazy" />
+        <figcaption>{caption}</figcaption>
       </figure>
     )
   }

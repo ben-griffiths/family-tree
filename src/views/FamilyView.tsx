@@ -8,19 +8,80 @@ import { CONFIDENCE_HELP, CONFIDENCE_LABEL, escapeHtml, lifeSpan } from '../data
 import type { Confidence } from '../data/types'
 import { Legend } from '../components/Legend'
 
-const BASE = import.meta.env.BASE_URL
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const transition = () => (reducedMotion() ? 0 : 650)
 
 type TD = { data: { id: string }; tid?: string; duplicate?: number }
 type LinkDatum = { source: TD | TD[]; target: TD | TD[]; spouse?: boolean }
 
+type TreeNode = {
+  data: { id: string; rels?: { parents?: string[] } }
+  sibling?: boolean
+  added?: boolean
+  spouse?: unknown
+  spouses?: { x: number }[]
+  x: number
+  y: number
+}
+
+/**
+ * family-chart's "siblings of main" includes anyone who shares either parent,
+ * so half-siblings of Ben (Lee and Emma, via Ian only) were drawn in the same
+ * row as Sue's children. Keep only full siblings, who share both of the focus
+ * person's parents. Half-siblings still appear when a shared parent is the
+ * focus, under the correct co-parent.
+ */
+function keepFullSiblingsOfMain(chart: f3.Chart) {
+  const store = chart.store as f3.Chart['store'] & {
+    updateTree: (props?: unknown) => void
+    state?: { node_separation?: number }
+  }
+  const original = store.updateTree.bind(store)
+  store.updateTree = (props?: unknown) => {
+    original(props)
+    const tree = store.getTree() as { data: TreeNode[] } | undefined
+    if (!tree?.data) return
+    const mainId = store.getMainId()
+    const main = tree.data.find((d) => d.data.id === mainId && !d.added && !d.sibling && !d.spouse)
+    if (!main) return
+    const mainParents = [...(main.data.rels?.parents ?? [])].map(String).sort()
+    const sameBothParents = (d: TreeNode) => {
+      const parents = [...(d.data.rels?.parents ?? [])].map(String).sort()
+      return parents.length === mainParents.length && parents.every((p, i) => p === mainParents[i])
+    }
+    const before = tree.data.length
+    tree.data = tree.data.filter((d) => !(d.sibling && !sameBothParents(d)))
+    if (tree.data.length === before) return
+    const nodeSep = store.state?.node_separation ?? 250
+    const remaining = tree.data.filter((d) => d.sibling)
+    const sorted = [main, ...remaining]
+    const xs = [main.x, ...(main.spouses ?? []).map((s) => s.x)]
+    const x0 = Math.min(...xs)
+    const x1 = Math.max(...xs)
+    const mainIdx = sorted.findIndex((d) => d.data.id === main.data.id)
+    for (let i = 0; i < sorted.length; i++) {
+      if (i === mainIdx) continue
+      const sib = sorted[i]
+      sib.x = i < mainIdx ? x0 - nodeSep * (mainIdx - i) : x1 + nodeSep * (i - mainIdx)
+    }
+  }
+}
+
 function cardHtml(model: Model, d: TD): string {
   const p = model.people.get(d.data.id)
   if (!p) return ''
   const name = escapeHtml(p.name)
+  const isPhoto = p.portraitKind === 'photograph'
+  const alt = escapeHtml(
+    p.portraitAlt ||
+      (isPhoto
+        ? `Photograph of ${p.name}`
+        : p.portrait
+          ? `Illustrated portrait of ${p.name}, not a photograph.`
+          : ''),
+  )
   const mono = p.portrait
-    ? `<img src="${BASE}${escapeHtml(p.portrait)}" alt="Illustrated portrait, not a photograph." />`
+    ? `<img src="${escapeHtml(p.portrait)}" alt="${alt}" />`
     : `<span aria-hidden="true">${escapeHtml(p.initials)}</span>`
   const badge = p.weakestLink
     ? `<span class="badge badge--${p.weakestLink}" title="Weakest recorded family link: ${escapeHtml(
@@ -31,7 +92,9 @@ function cardHtml(model: Model, d: TD): string {
     !p.living && p.citations.length > 0
       ? `<span class="pcard__pip" title="${p.citations.length} source citation${p.citations.length === 1 ? '' : 's'}">${p.citations.length}</span>`
       : ''
-  const illus = p.portrait ? '<span class="pcard__illus">Illustration</span>' : ''
+  const illus = p.portrait
+    ? `<span class="pcard__illus">${isPhoto ? 'Photograph' : 'Illustration'}</span>`
+    : ''
   const dup = d.duplicate ? `<span class="pcard__dup" title="Appears ${d.duplicate} times in this chart">×${d.duplicate}</span>` : ''
   return `
     <div class="pcard${p.living ? ' pcard--living' : ''}" data-person="${escapeHtml(p.id)}">
@@ -110,6 +173,8 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
       .setCardYSpacing(150)
       .setShowSiblingsOfMain(true)
       .setSingleParentEmptyCard(false)
+
+    keepFullSiblingsOfMain(chart)
 
     chart
       .setCardHtml()

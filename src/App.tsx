@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { buildModel, type Model } from './data/model'
+import { buildModel, type Model, type PortraitRecord } from './data/model'
 import type { RawTree } from './data/types'
 import { Header } from './components/Header'
 import { PersonDrawer } from './components/PersonDrawer'
@@ -14,7 +14,27 @@ import {
   tryRemembered,
   unlockWithPassword,
   type EncryptedBundle,
+  type UnlockedData,
 } from './crypto/unlock'
+
+function portraitRecords(data: UnlockedData): Map<string, PortraitRecord> {
+  const out = new Map<string, PortraitRecord>()
+  const items = data.portraits?.items ?? {}
+  const ids = new Set([...(data.portraits?.ids ?? []), ...Object.keys(items)])
+  for (const id of ids) {
+    const item = items[id]
+    if (!item?.data) continue
+    const mime = item.mime || 'image/webp'
+    out.set(id, {
+      url: `data:${mime};base64,${item.data}`,
+      kind: item.kind === 'photograph' ? 'photograph' : 'illustration',
+      credit: item.credit || undefined,
+      alt: item.alt || undefined,
+    })
+  }
+  return out
+}
+
 
 export type ViewName = 'family' | 'fan' | 'timeline' | 'list'
 export const VIEWS: { id: ViewName; label: string }[] = [
@@ -48,8 +68,8 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null)
   const [trail, setTrail] = useState<string[]>([])
 
-  const applyUnlocked = useCallback((tree: unknown, portraitIds: string[]) => {
-    const model = buildModel(tree as RawTree, new Set(portraitIds))
+  const applyUnlocked = useCallback((data: UnlockedData) => {
+    const model = buildModel(data.tree as RawTree, portraitRecords(data))
     setModel(model)
     setPhase('ready')
     setGateError(null)
@@ -66,8 +86,7 @@ export default function App() {
       setBundle(enc)
       const remembered = await tryRemembered(enc)
       if (remembered) {
-        const ids = remembered.portraits?.ids ?? []
-        applyUnlocked(remembered.tree, ids)
+        applyUnlocked(remembered)
         return
       }
       setPhase('locked')
@@ -110,7 +129,7 @@ export default function App() {
       setGateError(null)
       try {
         const unlocked = await unlockWithPassword(bundle, password, remember)
-        applyUnlocked(unlocked.tree, unlocked.portraits?.ids ?? [])
+        applyUnlocked(unlocked)
       } catch {
         setGateError('That password did not unlock the tree.')
       }

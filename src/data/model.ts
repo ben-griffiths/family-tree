@@ -45,6 +45,13 @@ export interface CitationView {
   source: RawSource | undefined
 }
 
+export interface PortraitRecord {
+  url: string
+  kind: 'photograph' | 'illustration'
+  credit?: string
+  alt?: string
+}
+
 export interface Person {
   id: string
   name: string
@@ -72,6 +79,9 @@ export interface Person {
   otherChildren: Link[]
   citations: CitationView[]
   portrait: string | null
+  portraitKind?: 'photograph' | 'illustration'
+  portraitCredit?: string
+  portraitAlt?: string
   /** Weakest confidence across this person's recorded relationships, for the small badge only. */
   weakestLink: Confidence | null
 }
@@ -128,7 +138,7 @@ function initialsOf(given: string, surname: string, display: string): string {
   return out || display.trim().charAt(0).toUpperCase() || '?'
 }
 
-export function buildModel(raw: RawTree, portraitIds: Set<string>): Model {
+export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> = new Map()): Model {
   const people = new Map<string, Person>()
   const sourcesById = new Map(raw.sources.map((s) => [s.id, s]))
   const citationsById = new Map(raw.citations.map((c) => [c.id, c]))
@@ -145,6 +155,7 @@ export function buildModel(raw: RawTree, portraitIds: Set<string>): Model {
           .filter((n) => n !== preferred)
           .map((n) => n.display ?? [n.given, n.surname].filter(Boolean).join(' '))
           .filter(Boolean)
+    const picture = !living ? portraits.get(p.id) : undefined
     people.set(p.id, {
       id: p.id,
       name: name || 'Unnamed',
@@ -169,7 +180,10 @@ export function buildModel(raw: RawTree, portraitIds: Set<string>): Model {
       otherParents: [],
       otherChildren: [],
       citations: [],
-      portrait: !living && portraitIds.has(p.id) ? `portraits/${p.id}.webp` : null,
+      portrait: picture?.url ?? null,
+      portraitKind: picture?.kind,
+      portraitCredit: picture?.credit,
+      portraitAlt: picture?.alt,
       weakestLink: null,
     })
   }
@@ -320,11 +334,34 @@ export function toChartData(model: Model): ChartDatum[] {
   }))
 }
 
-export function siblingsOf(model: Model, person: Person): Person[] {
-  const ids = new Set<string>()
+export interface SiblingLink {
+  person: Person
+  /** Parent ids shared with the subject. */
+  sharedParentIds: string[]
+  half: boolean
+}
+
+/** People who share at least one displayed parent. Half-siblings are flagged. */
+export function siblingsOf(model: Model, person: Person): SiblingLink[] {
+  const own = new Set(person.parents.map((l) => l.personId))
+  const shared = new Map<string, Set<string>>()
   for (const parent of person.parents) {
     const pp = model.people.get(parent.personId)
-    pp?.children.forEach((c) => c.personId !== person.id && ids.add(c.personId))
+    pp?.children.forEach((c) => {
+      if (c.personId === person.id) return
+      if (!shared.has(c.personId)) shared.set(c.personId, new Set())
+      shared.get(c.personId)!.add(parent.personId)
+    })
   }
-  return [...ids].map((id) => model.people.get(id)!).filter(Boolean)
+  return [...shared.entries()]
+    .map(([id, have]) => {
+      const sib = model.people.get(id)
+      if (!sib) return null
+      return {
+        person: sib,
+        sharedParentIds: [...have],
+        half: have.size !== own.size || [...own].some((p) => !have.has(p)),
+      }
+    })
+    .filter((x): x is SiblingLink => !!x)
 }

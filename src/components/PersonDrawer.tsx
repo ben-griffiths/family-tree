@@ -168,7 +168,7 @@ function LifeEvents({ person }: { person: Person }) {
 
 function Family({ model, person, onOpen }: { model: Model; person: Person; onOpen: (id: string) => void }) {
   const siblings = siblingsOf(model, person)
-  const groups: { title: string; links: Link[] | null; people?: Person[] }[] = [
+  const groups: { title: string; links: Link[] | null; people?: typeof siblings }[] = [
     { title: 'Parents', links: person.parents },
     { title: person.partners.length === 1 ? 'Partner' : 'Partners', links: person.partners },
     { title: 'Children', links: person.children },
@@ -214,15 +214,26 @@ function Family({ model, person, onOpen }: { model: Model; person: Person; onOpe
                   </li>
                 )
               })}
-              {ppl.map((p) => (
-                <li key={p.id}>
-                  <button type="button" className="person-chip" onClick={() => onOpen(p.id)}>
-                    <Monogram person={p} size="sm" />
-                    <span className="person-chip__name">{p.name}</span>
-                    <span className="person-chip__years">{lifeSpan(p)}</span>
-                  </button>
-                </li>
-              ))}
+              {ppl.map((sib) => {
+                const p = sib.person
+                const through = sib.sharedParentIds
+                  .map((id) => model.people.get(id)?.name)
+                  .filter(Boolean)
+                  .join(', ')
+                const note = sib.half ? `, half-sibling through ${through}` : ''
+                return (
+                  <li key={p.id}>
+                    <button type="button" className="person-chip" onClick={() => onOpen(p.id)}>
+                      <Monogram person={p} size="sm" />
+                      <span className="person-chip__name">{p.name}</span>
+                      <span className="person-chip__years">
+                        {lifeSpan(p)}
+                        {note}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           </div>
         )
