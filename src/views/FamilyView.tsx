@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as d3 from 'd3'
 import * as f3 from 'family-chart'
 import 'family-chart/styles/family-chart.css'
@@ -8,65 +8,19 @@ import { CONFIDENCE_HELP, CONFIDENCE_LABEL, escapeHtml, lifeSpan } from '../data
 import type { Confidence } from '../data/types'
 import { Legend } from '../components/Legend'
 import { iconSvg } from '../components/LifeIcon'
+import {
+  applyCompactClass,
+  applyGenerationDepth,
+  fitReadable,
+  patchTreeBeforeRender,
+  watchZoomForCompact,
+} from './familyLayout'
 
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const transition = () => (reducedMotion() ? 0 : 650)
 
 type TD = { data: { id: string }; tid?: string; duplicate?: number }
 type LinkDatum = { source: TD | TD[]; target: TD | TD[]; spouse?: boolean }
-
-type TreeNode = {
-  data: { id: string; rels?: { parents?: string[] } }
-  sibling?: boolean
-  added?: boolean
-  spouse?: unknown
-  spouses?: { x: number }[]
-  x: number
-  y: number
-}
-
-/**
- * family-chart's "siblings of main" includes anyone who shares either parent,
- * so half-siblings of Ben (Lee and Emma, via Ian only) were drawn in the same
- * row as Sue's children. Keep only full siblings, who share both of the focus
- * person's parents. Half-siblings still appear when a shared parent is the
- * focus, under the correct co-parent.
- */
-function keepFullSiblingsOfMain(chart: f3.Chart) {
-  const store = chart.store as f3.Chart['store'] & {
-    updateTree: (props?: unknown) => void
-    state?: { node_separation?: number }
-  }
-  const original = store.updateTree.bind(store)
-  store.updateTree = (props?: unknown) => {
-    original(props)
-    const tree = store.getTree() as { data: TreeNode[] } | undefined
-    if (!tree?.data) return
-    const mainId = store.getMainId()
-    const main = tree.data.find((d) => d.data.id === mainId && !d.added && !d.sibling && !d.spouse)
-    if (!main) return
-    const mainParents = [...(main.data.rels?.parents ?? [])].map(String).sort()
-    const sameBothParents = (d: TreeNode) => {
-      const parents = [...(d.data.rels?.parents ?? [])].map(String).sort()
-      return parents.length === mainParents.length && parents.every((p, i) => p === mainParents[i])
-    }
-    const before = tree.data.length
-    tree.data = tree.data.filter((d) => !(d.sibling && !sameBothParents(d)))
-    if (tree.data.length === before) return
-    const nodeSep = store.state?.node_separation ?? 250
-    const remaining = tree.data.filter((d) => d.sibling)
-    const sorted = [main, ...remaining]
-    const xs = [main.x, ...(main.spouses ?? []).map((s) => s.x)]
-    const x0 = Math.min(...xs)
-    const x1 = Math.max(...xs)
-    const mainIdx = sorted.findIndex((d) => d.data.id === main.data.id)
-    for (let i = 0; i < sorted.length; i++) {
-      if (i === mainIdx) continue
-      const sib = sorted[i]
-      sib.x = i < mainIdx ? x0 - nodeSep * (mainIdx - i) : x1 + nodeSep * (i - mainIdx)
-    }
-  }
-}
 
 function cardHtml(model: Model, d: TD): string {
   const p = model.people.get(d.data.id)
@@ -160,16 +114,21 @@ function centreOnMain(chart: f3.Chart, scale: number | null, duration: number, p
 }
 
 export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
+  const sectionRef = useRef<HTMLElement>(null)
   const contRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<f3.Chart | null>(null)
   const onOpenRef = useRef(onOpen)
   onOpenRef.current = onOpen
   const selectedRef = useRef(selectedId)
   selectedRef.current = selectedId
+  const [allGenerations, setAllGenerations] = useState(true)
+  const allGenerationsRef = useRef(allGenerations)
+  allGenerationsRef.current = allGenerations
 
   // Create the chart once per model.
   useEffect(() => {
     const cont = contRef.current
+    const section = sectionRef.current
     if (!cont) return
     cont.innerHTML = ''
     const chart = f3
@@ -180,7 +139,8 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
       .setShowSiblingsOfMain(true)
       .setSingleParentEmptyCard(false)
 
-    keepFullSiblingsOfMain(chart)
+    applyGenerationDepth(chart, allGenerationsRef.current)
+    chart.setBeforeUpdate(() => patchTreeBeforeRender(chart))
 
     chart
       .setCardHtml()
@@ -214,16 +174,19 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
           if (title.empty()) title = el.append<SVGTitleElement>('title')
           title.text(LINK_TITLE[level])
         })
+      applyCompactClass(sectionRef.current, chart)
     })
 
-    // Keep zoom within a readable range.
+    // Keep zoom within a readable range. The lower end is for a fitted wide tree.
     const canvas = cont.querySelector('#f3Canvas') as ZoomCanvas | null
-    canvas?.__zoomObj?.scaleExtent([0.12, 2.5])
+    canvas?.__zoomObj?.scaleExtent([0.1, 2.5])
+    if (section) watchZoomForCompact(section, chart)
 
     chart.updateMainId(focusId)
-    // No cascade on first paint: motion is reserved for pan, zoom and recentring.
+    // Library 'initial' also fits; we then apply a readable fit so cards stay legible.
     chart.updateTree({ initial: true, transition_time: 0 })
-    centreOnMain(chart, defaultScale(), 0)
+    fitReadable(chart, 0, selectedRef.current !== null)
+    applyCompactClass(section, chart)
     chartRef.current = chart
     return () => {
       chartRef.current = null
@@ -233,14 +196,14 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model])
 
-  // Recentre on focus changes.
+  // Recentre on focus changes: still show the whole of that person's tree.
   useEffect(() => {
     const chart = chartRef.current
     if (!chart || chart.store.getMainId() === focusId) return
     chart.setTransitionTime(transition())
     chart.updateMainId(focusId)
-    chart.updateTree({ tree_position: 'inherit' })
-    centreOnMain(chart, null, transition(), selectedRef.current !== null)
+    chart.updateTree({ tree_position: 'inherit', transition_time: transition() })
+    fitReadable(chart, transition(), selectedRef.current !== null)
   }, [focusId])
 
   // Reflect the open record on the canvas.
@@ -257,7 +220,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
   }
 
   return (
-    <section className="family" aria-label="Family chart">
+    <section ref={sectionRef} className="family" aria-label="Family chart">
       <div ref={contRef} className="f3 family__canvas" />
       <p className="visually-hidden">
         Use the List view for a text version of the tree. Cards can be reached with the Tab key.
@@ -277,9 +240,13 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
         <button
           type="button"
           className="icon-btn"
-          onClick={() => chartRef.current?.updateTree({ tree_position: 'fit', transition_time: transition() })}
-          aria-label="Fit the whole chart"
-          title="Fit the whole chart"
+          onClick={() => {
+            const chart = chartRef.current
+            if (!chart) return
+            fitReadable(chart, transition(), selectedId !== null)
+          }}
+          aria-label="Fit the chart"
+          title="Fit the chart"
         >
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
             <path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" strokeLinecap="round" />
@@ -299,6 +266,27 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
           </svg>
         </button>
       </div>
+      <button
+        type="button"
+        className={`family__gens${allGenerations ? ' is-on' : ''}`}
+        aria-pressed={allGenerations}
+        title={
+          allGenerations
+            ? 'Show a closer view of four ancestor generations'
+            : 'Show every ancestor and descendant generation'
+        }
+        onClick={() => {
+          const next = !allGenerations
+          setAllGenerations(next)
+          const chart = chartRef.current
+          if (!chart) return
+          applyGenerationDepth(chart, next)
+          chart.updateTree({ tree_position: 'inherit', transition_time: transition() })
+          fitReadable(chart, transition(), selectedId !== null)
+        }}
+      >
+        {allGenerations ? 'All generations' : 'Show all generations'}
+      </button>
     </section>
   )
 }

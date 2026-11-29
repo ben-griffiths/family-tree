@@ -1,4 +1,4 @@
-# Family tree website
+﻿# Family tree website
 
 Static Vite + React + TypeScript site for Ben Griffiths' family tree. British English. Do not use em dashes (the punctuation mark) in any user-facing copy; use commas, colons, or hyphens instead.
 
@@ -53,3 +53,15 @@ Use the frontend-design skill. This should feel like a carefully printed family 
 - Wire privacy-check into the build so a leak fails CI
 
 Consult the advisor before choosing architecture and again before declaring the work complete. Keep a short `PROGRESS.md`. Read `design-brief.md` for the full brief and schema.
+
+## Importing new people
+
+When a research expansion file is ready (`expansion-2026-11-29.json`), merge it into the private survey, then rebuild and encrypt:
+
+```
+python scripts/import-expansion.py --source expansion-2026-11-29.json --people ..\family-tree-private\people.json
+python scripts/filter-public-tree.py --input ..\family-tree-private\people.json --output ..\family-tree-private\tree.json
+npm run encrypt
+```
+
+Do not commit `people.json` or plaintext `tree.json`.
