@@ -102,10 +102,6 @@ function parentNodesFor(tree: ChartTree, parentIds: string[]): TreeNode[] {
   return found
 }
 
-function clearOf(placed: TreeNode[], x: number, nodeSep: number) {
-  return placed.every((p) => Math.abs(p.x - x) >= nodeSep - 0.51)
-}
-
 /** Add uncles, aunts, and half-siblings of people on the ancestry, then pack each row. */
 function addAncestorSiblings(tree: ChartTree, nodeSep: number) {
   const stash: StashPerson[] = tree.data_stash ?? []
@@ -158,40 +154,231 @@ function addAncestorSiblings(tree: ChartTree, nodeSep: number) {
       tree.data.push(node)
     })
   }
-
-  packRows(tree.data, nodeSep)
 }
 
-function packRows(nodes: TreeNode[], nodeSep: number) {
+type FamilyBlock = {
+  cores: TreeNode[]
+  leftSibs: TreeNode[]
+  rightSibs: TreeNode[]
+}
+
+function parentIdsOf(node: TreeNode): string[] {
+  return (node.data.rels?.parents ?? []).map(String).filter(Boolean)
+}
+
+function sharedParentCount(a: TreeNode, b: TreeNode): number {
+  const other = new Set(parentIdsOf(b))
+  return parentIdsOf(a).filter((id) => other.has(id)).length
+}
+
+function partnerOnRow(node: TreeNode, row: TreeNode[]): TreeNode | undefined {
+  const hinted = [node.coparent, node.spouse, ...(node.spouses ?? [])].filter((n): n is TreeNode => !!n)
+  for (const cand of hinted) {
+    if (cand !== node && row.includes(cand)) return cand
+  }
+  const ids = new Set((node.data.rels?.spouses ?? []).map(String))
+  if (ids.size === 0) return undefined
+  return row.find((n) => n !== node && ids.has(n.data.id))
+}
+
+function coreCenter(block: FamilyBlock): number {
+  return block.cores.reduce((s, n) => s + n.x, 0) / block.cores.length
+}
+
+function bloodChildren(cores: TreeNode[], childRow: TreeNode[]): TreeNode[] {
+  const ids = new Set(cores.map((c) => c.data.id))
+  return childRow.filter((n) => parentIdsOf(n).some((id) => ids.has(id)))
+}
+
+/**
+ * Group a generation into family blocks: a couple (or single person) with
+ * that person's siblings packed on their outer side, never between the couple
+ * and never between unrelated families.
+ */
+function buildBlocks(row: TreeNode[]): FamilyBlock[] {
+  const used = new Set<TreeNode>()
+  const blocks: FamilyBlock[] = []
+
+  const cores = [...row].filter((n) => !n.sibling && !isStub(n.data)).sort((a, b) => a.x - b.x)
+  for (const node of cores) {
+    if (used.has(node)) continue
+    const partner = partnerOnRow(node, row)
+    const pair =
+      partner && !partner.sibling && !used.has(partner)
+        ? [node, partner].sort((a, b) => a.x - b.x)
+        : [node]
+    for (const n of pair) used.add(n)
+    blocks.push({ cores: pair, leftSibs: [], rightSibs: [] })
+  }
+
+  const leftovers = row.filter((n) => !used.has(n) && !isStub(n.data))
+  for (const sib of leftovers) {
+    let best: FamilyBlock | undefined
+    let bestScore = 0
+    let bestCore: TreeNode | undefined
+    for (const block of blocks) {
+      for (const core of block.cores) {
+        const score = sharedParentCount(sib, core)
+        if (score > bestScore) {
+          bestScore = score
+          best = block
+          bestCore = core
+        }
+      }
+    }
+    if (!best || !bestCore || bestScore === 0) {
+      blocks.push({ cores: [sib], leftSibs: [], rightSibs: [] })
+      used.add(sib)
+      continue
+    }
+    const left = best.cores[0]
+    const right = best.cores[best.cores.length - 1]
+    if (best.cores.length === 2 && bestCore === right && left !== right) best.rightSibs.push(sib)
+    else if (best.cores.length === 2 && bestCore === left && left !== right) best.leftSibs.push(sib)
+    else if (sib.x <= bestCore.x) best.leftSibs.push(sib)
+    else best.rightSibs.push(sib)
+    used.add(sib)
+  }
+
+  return blocks
+}
+
+function placeBlock(block: FamilyBlock, coreCentre: number, nodeSep: number) {
+  const leftSibs = [...block.leftSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
+  const rightSibs = [...block.rightSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
+  block.leftSibs = leftSibs
+  block.rightSibs = rightSibs
+  const coreWidth = (block.cores.length - 1) * nodeSep
+  const coreLeft = coreCentre - coreWidth / 2
+  block.cores.forEach((n, i) => {
+    n.x = coreLeft + i * nodeSep
+  })
+  for (let i = 0; i < leftSibs.length; i++) {
+    leftSibs[i].x = coreLeft - nodeSep * (leftSibs.length - i)
+  }
+  for (let i = 0; i < rightSibs.length; i++) {
+    rightSibs[i].x = coreLeft + coreWidth + nodeSep * (i + 1)
+  }
+}
+
+function blockExtent(block: FamilyBlock, coreCentre: number, nodeSep: number) {
+  const coreWidth = (block.cores.length - 1) * nodeSep
+  const left = coreCentre - coreWidth / 2 - block.leftSibs.length * nodeSep
+  const right = coreCentre + coreWidth / 2 + block.rightSibs.length * nodeSep
+  return { left, right, coreCentre }
+}
+
+function packBlocks(blocks: FamilyBlock[], desired: number[], nodeSep: number) {
+  if (blocks.length === 0) return
+  const order = blocks.map((_, i) => i).sort((a, b) => desired[a] - desired[b] || coreCenter(blocks[a]) - coreCenter(blocks[b]))
+  const ordered = order.map((i) => blocks[i])
+  let centres = order.map((i) => desired[i])
+
+  // Nudge overlapping families apart so siblings cannot leapfrog another couple.
+  for (let iter = 0; iter < 48; iter++) {
+    let moved = false
+    for (let i = 0; i < ordered.length - 1; i++) {
+      const a = blockExtent(ordered[i], centres[i], nodeSep)
+      const b = blockExtent(ordered[i + 1], centres[i + 1], nodeSep)
+      const need = nodeSep - (b.left - a.right)
+      if (need > 0.5) {
+        centres[i] -= need / 2
+        centres[i + 1] += need / 2
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
+
+  ordered.forEach((block, i) => placeBlock(block, centres[i], nodeSep))
+}
+
+/**
+ * Re-pack every generation so each couple sits together, their siblings sit
+ * beside them, children stay in a contiguous group, and parents centre above
+ * their own children. This stops ancestor siblings being pushed through
+ * unrelated families, which had stretched connector lines across the row.
+ */
+function parentsOnRow(node: TreeNode, parentRow: TreeNode[]): TreeNode[] {
+  const ids = new Set(parentIdsOf(node))
+  return parentRow.filter((n) => ids.has(n.data.id))
+}
+
+function arrangeFamilies(tree: ChartTree, nodeSep: number) {
   const rows = new Map<number, TreeNode[]>()
-  for (const node of nodes) {
+  for (const node of tree.data) {
+    if (isStub(node.data)) continue
     const key = Math.round(node.y)
     const row = rows.get(key) ?? []
     row.push(node)
     rows.set(key, row)
   }
-  for (const row of rows.values()) {
-    const frozen = row.filter((n) => !n.sibling).sort((a, b) => a.x - b.x)
-    const movers = row.filter((n) => n.sibling)
-    if (movers.length === 0) continue
-    const placed = [...frozen]
-    // Place each sibling on its current side, nudging outward until the slot is free.
-    movers.sort((a, b) => a.x - b.x)
-    for (const sib of movers) {
-      const mid =
-        placed.length > 0
-          ? (Math.min(...placed.map((p) => p.x)) + Math.max(...placed.map((p) => p.x))) / 2
-          : 0
-      const dir = sib.x < mid || (sib.x === mid && sib.x < 0) ? -1 : 1
-      let guard = 0
-      while (!clearOf(placed, sib.x, nodeSep) && guard < 80) {
-        sib.x += dir * nodeSep
-        guard += 1
+  const ys = [...rows.keys()].sort((a, b) => a - b)
+  if (ys.length === 0) return
+
+  const main = tree.data.find((d) => d.data.id === tree.main_id && !d.added && !d.sibling)
+  const mainY = main ? Math.round(main.y) : 0
+
+  const blocksOf = new Map<number, FamilyBlock[]>()
+  for (const y of ys) blocksOf.set(y, buildBlocks(rows.get(y)!))
+
+  const packKeeping = (y: number) => {
+    const blocks = blocksOf.get(y)
+    if (!blocks || blocks.length === 0) return
+    packBlocks(
+      blocks,
+      blocks.map((b) => coreCenter(b)),
+      nodeSep,
+    )
+  }
+
+  const packCentredOnChildren = (y: number, childY: number) => {
+    const blocks = blocksOf.get(y)
+    const childRow = rows.get(childY) ?? []
+    if (!blocks || blocks.length === 0) return
+    const desired = blocks.map((b) => {
+      const kids = bloodChildren(b.cores, childRow)
+      if (kids.length === 0) return coreCenter(b)
+      return kids.reduce((s, n) => s + n.x, 0) / kids.length
+    })
+    packBlocks(blocks, desired, nodeSep)
+  }
+
+  const packUnderParents = (y: number, parentY: number) => {
+    const blocks = blocksOf.get(y)
+    const parentRow = rows.get(parentY) ?? []
+    if (!blocks || blocks.length === 0) return
+    const desired = blocks.map((b) => {
+      const xs: number[] = []
+      for (const core of b.cores) {
+        const pars = parentsOnRow(core, parentRow)
+        if (pars.length === 0) continue
+        xs.push(pars.reduce((s, n) => s + n.x, 0) / pars.length)
       }
-      placed.push(sib)
+      if (xs.length === 0) return coreCenter(b)
+      return xs.reduce((s, x) => s + x, 0) / xs.length
+    })
+    packBlocks(blocks, desired, nodeSep)
+  }
+
+  // Glue families on the focus row, then walk up and down so parents sit
+  // above their own children and children stay under their own parents.
+  // A few passes settle overlaps that a single walk would push into a neighbour.
+  packKeeping(mainY)
+  for (let pass = 0; pass < 8; pass++) {
+    for (const y of ys.filter((y) => y < mainY).reverse()) {
+      const below = ys.find((other) => other > y)
+      if (below != null) packCentredOnChildren(y, below)
+      else packKeeping(y)
+    }
+    for (let i = 1; i < ys.length; i++) packUnderParents(ys[i], ys[i - 1])
+    for (const y of ys.filter((y) => y > mainY)) {
+      const above = [...ys].reverse().find((other) => other < y)
+      if (above != null) packUnderParents(y, above)
     }
   }
 }
+
 
 function recomputeDim(tree: ChartTree, nodeSep: number, levelSep: number) {
   const xs = tree.data.map((d) => d.x)
@@ -220,6 +407,7 @@ export function patchTreeBeforeRender(chart: f3.Chart) {
   const levelSep = store.state?.level_separation ?? 170
   keepFullSiblingsOfMain(tree, nodeSep)
   addAncestorSiblings(tree, nodeSep)
+  arrangeFamilies(tree, nodeSep)
   recomputeDim(tree, nodeSep, levelSep)
 }
 
@@ -480,19 +668,15 @@ export function rerouteFamilyLinks(svg: SVGElement | null) {
   }
 
   for (const { link, a, b } of spouseLinks) {
-    const toward = 1 // descendants are below; a visible bar under the couple
-    // If this couple also has children, use the same toward as that group.
-    const key = `pc:${[a.data.id, b.data.id].sort().join(',')}`
-    const group = groups.get(key)
-    const dir = group?.toward ?? toward
-    const y = barFromParents((a.y + b.y) / 2, dir)
+    // Marriage line sits at the vertical centre of both cards, in the gap
+    // between their inner edges, not along the top or bottom of the row.
+    const y = (a.y + b.y) / 2
     const left = Math.min(a.x, b.x)
     const right = Math.max(a.x, b.x)
-    // Draw only in the gap between the cards, plus a short sit under each inner edge.
-    const inset = CARD_W / 2 - 10
+    const inset = CARD_W / 2
     const x1 = left + inset
     const x2 = right - inset
-    pathFor.set(link, `M${x1},${y}L${x2},${y}`)
+    if (x2 > x1) pathFor.set(link, `M${x1},${y}L${x2},${y}`)
   }
 
   sel.attr('d', function (link) {
