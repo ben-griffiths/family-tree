@@ -71,3 +71,30 @@ card always matches. `npm run dev` (StrictMode) renders a single chart with no e
 ## 29 November 2026 (evening): password gate
 
 The published data is now only `public/data/tree.enc.json`, an AES-GCM bundle with a PBKDF2-derived key (600,000 iterations, random salt). The site opens on a password screen and decrypts in the browser with WebCrypto. A 'Remember on this device' option stores the derived key in localStorage, not the password. Plaintext `tree.json` and `people.json` live outside the repository in the sibling `family-tree-private` folder and are refused by `npm run privacy-check` if they appear under `public/` or `dist/`.
+
+## 30 November 2026: Map view
+
+Added a fifth view, **Map** (`#/map/:focusId`), lazy-loaded so MapLibre and deck.gl stay out of the main bundle.
+
+- **Data:** `RawTree.map` is typed in `src/data/types.ts`. `buildModel` exposes `model.map` after a second privacy pass that drops any point or arc naming a living, name-only, or unknown person, or an unknown place. Coordinates exist only in the unlocked tree. There are no coordinate tables or GeoJSON in `src/` or `public/`. If a bundle has no `map`, the view shows "The map will appear once the family data includes places."
+- **Base map:** the OpenFreeMap Liberty style, fetched at runtime and restyled in `src/views/map/basemap.ts`: cream paper, muted water, woodland tint, faint boundaries and motorways, and only country, city, town and late-zoom village labels. Buildings, POIs, land use and road labels are dropped. If the style cannot be reached, the pins sit on plain paper with a quiet note. A CSS grain and vignette sit over the canvas. There is no rotation or pitch.
+- **Pins:** HTML markers clustered with Supercluster, keyed by their contents so playback doesn't churn the DOM. A place pin shows a monogram, or a photograph for photographs only (illustrated portraits stay as monograms because they need a caption). The ring is coloured by family line and carries small marks: asterisk for birth, linked rings for marriage, cross for death, a dot for anything else. Approximate places get a dashed ring and soften. Pins for the focus person get an ink halo. A single-person pin opens the existing PersonDrawer. Places and clusters with several people open a small list, which becomes a bottom sheet on phones; each row opens the drawer.
+- **Arcs:** a deck.gl `ArcLayer` via `MapboxOverlay`. Arcs are tilted so the curves read at pitch 0, fade from origin to destination, take the line's colour, and are softer when either end is approximate. Each arc draws itself over the eight years before its move (by moving its end point) and stays slightly heavier for fourteen years afterwards. Life moves are heavier than generational moves.
+- **Time:** a scrubbable slider from 1750 to 2000 with play and pause. It defaults to 2000, so everything shows, and play runs once, at about ten years a second. With reduced motion, play steps a decade at a time and arcs appear without drawing.
+- **Lines:** filter chips in the arc colours. All are on by default.
+- **Old OS map:** a visible, disabled toggle with a note that a private NLS key is needed. If `.env.local` sets `VITE_NLS_TILE_URL` (a full `https://.../{z}/{x}/{y}...` template including the key), the layer is added below the labels for Great Britain only, and the NLS credit appears when it is switched on. Caution: any `VITE_*` value is baked into the public JavaScript. MapTiler's usual protection is a referrer restriction, but `index.html` sets `<meta name="referrer" content="no-referrer">`. A referrer-restricted key would therefore be refused unless that policy is relaxed, for example with `referrerpolicy` on tile requests or `strict-origin` site-wide. Decide this before enabling the overlay on the public site.
+- **Attribution** is always visible in the bar: "Map data © OpenStreetMap contributors, style © OpenFreeMap."
+- **Packages added:** `maplibre-gl`, `@deck.gl/core`, `@deck.gl/layers`, `@deck.gl/mapbox`, `supercluster`, and dev `@types/supercluster`.
+
+**Not yet verified.** This session could not run commands, network installs, or a browser. The packages are written into `package.json` with caret ranges but are not installed, and `package-lock.json` is not updated, so CI's `npm ci` would fail until you run the install below. To finish:
+
+1. `npm install --save-exact maplibre-gl @deck.gl/core @deck.gl/layers @deck.gl/mapbox supercluster @types/supercluster` (pins exact current versions and updates the lockfile).
+2. `npm run build`. The privacy check scans `dist/**/*.js` for `"lat":` together with `"lon":`. If a library bundle trips it, report it; do not loosen the check.
+3. Look at the map in `npm run preview`. In particular, check the arc tilt and height (`MapView.tsx`, `getTilt` / `getHeight`), the pin sizes, and the mobile bottom bar.
+
+Follow-ups:
+
+- Check whether the `ArcLayer` tilt reads well top-down. If not, the documented fallback is a `PathLayer` over sampled bezier curves.
+- Consider adding "© OpenMapTiles" to the credit (OpenFreeMap's TileJSON lists it). For now the sentence from the tree is shown as specified.
+- The drawer's "The chart is centred on this person" wording also appears on the map.
+- NLS overlay: obtain a non-commercial MapTiler key for the NLS six-inch (1888-1913) tileset, restrict it by referrer, and put the template in `.env.local` only.

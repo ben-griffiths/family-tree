@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { buildModel, type Model, type PortraitRecord } from './data/model'
 import type { RawTree } from './data/types'
 import { Header } from './components/Header'
@@ -16,6 +16,9 @@ import {
   type EncryptedBundle,
   type UnlockedData,
 } from './crypto/unlock'
+
+// MapLibre and deck.gl load only when the map is opened.
+const MapView = lazy(() => import('./views/MapView'))
 
 function portraitRecords(data: UnlockedData): Map<string, PortraitRecord> {
   const out = new Map<string, PortraitRecord>()
@@ -36,12 +39,13 @@ function portraitRecords(data: UnlockedData): Map<string, PortraitRecord> {
 }
 
 
-export type ViewName = 'family' | 'fan' | 'timeline' | 'list'
+export type ViewName = 'family' | 'fan' | 'timeline' | 'list' | 'map'
 export const VIEWS: { id: ViewName; label: string }[] = [
   { id: 'family', label: 'Family' },
   { id: 'fan', label: 'Fan chart' },
   { id: 'timeline', label: 'Timeline' },
   { id: 'list', label: 'List' },
+  { id: 'map', label: 'Map' },
 ]
 
 const BASE = import.meta.env.BASE_URL
@@ -157,6 +161,18 @@ export default function App() {
         return <TimelineView {...props} />
       case 'list':
         return <ListView {...props} />
+      case 'map':
+        return (
+          <Suspense
+            fallback={
+              <div className="map-empty" aria-busy="true">
+                <p>Unfolding the map</p>
+              </div>
+            }
+          >
+            <MapView {...props} />
+          </Suspense>
+        )
       default:
         return <FamilyView {...props} />
     }

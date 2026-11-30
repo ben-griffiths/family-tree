@@ -33,3 +33,12 @@ public/portraits/*.gif
 .claude-expand-prompt.txt
 
 expansion-*.json
+
+# Geocoding and map gazetteers stay private
+places.json
+geocode-cache.json
+private-bundle/
+.claude-map-prompt.txt
+
+scripts/shot-*.mjs
+

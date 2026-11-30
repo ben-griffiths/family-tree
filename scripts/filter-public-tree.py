@@ -365,6 +365,316 @@ def conflict_mentions_only_deceased(conflict: dict, deceased_ids: set[str], peop
     return True
 
 
+
+
+def norm_place_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+# Surname-line colours and filters. In-laws are folded into the line they married.
+FAMILY_LINE_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("griffiths", "Griffiths", ("griffiths", "griffith", "griffen", "maskell", "kedge", "chandler", "hillyard", "tenman", "carter", "martin", "gardner", "holmes")),
+    ("gigg", "Gigg", ("gigg",)),
+    ("jackman", "Jackman", ("jackman",)),
+    ("eitel", "Eitel", ("eitel", "tuckerman", "tuckermann", "longthorn", "longthorne", "kirkbright")),
+    ("scoulding", "Scoulding", ("scoulding", "skoulding", "matthews", "mathews", "read")),
+    ("fruin", "Fruin", ("fruin", "woodrow", "wilkins", "billing", "white", "parker")),
+    ("williamson", "Williamson", ("williamson", "rippin")),
+]
+FAMILY_LINE_BY_SURNAME = {s: (lid, label) for lid, label, surnames in FAMILY_LINE_GROUPS for s in surnames}
+NEE_RE = re.compile(r"n[eé]e\s+([A-Za-z][A-Za-z\-']+)", re.I)
+
+
+def birth_surnames(person: dict) -> list[str]:
+    display = (person.get("name") or person.get("full_name") or person.get("id") or "").strip()
+    found: list[str] = []
+    nee = NEE_RE.search(display)
+    if nee:
+        found.append(nee.group(1))
+    # Drop parenthetical aliases, then take the last word.
+    cleaned = re.sub(r"\([^)]*\)", " ", display).strip()
+    parts = [p for p in re.split(r"\s+", cleaned) if p and p.lower() not in {"mr", "mrs", "miss", "ms"}]
+    if parts:
+        found.append(parts[-1].strip(".,"))
+    for aka in person.get("aka") or []:
+        token = str(aka).strip().split()[-1] if str(aka).strip() else ""
+        if token:
+            found.append(token.strip(".,"))
+    return found
+
+
+def family_line_for(person: dict) -> tuple[str, str]:
+    for raw in birth_surnames(person):
+        key = re.sub(r"[^a-z]+", "", raw.lower())
+        if key in FAMILY_LINE_BY_SURNAME:
+            return FAMILY_LINE_BY_SURNAME[key]
+    side = (person.get("line") or "").strip().lower()
+    if side == "paternal":
+        return "griffiths", "Griffiths"
+    if side == "maternal":
+        return "other", "Other"
+    return "other", "Other"
+
+
+def index_gazetteer(private: dict) -> dict[str, dict]:
+    by_raw: dict[str, dict] = {}
+    for rec in private.get("places") or []:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("lat") is None or rec.get("lon") is None:
+            continue
+        raw = rec.get("raw") or rec.get("label")
+        if not raw:
+            continue
+        by_raw[norm_place_key(raw)] = rec
+        label = rec.get("label")
+        if label:
+            by_raw.setdefault(norm_place_key(label), rec)
+    return by_raw
+
+
+def public_place(rec: dict) -> dict:
+    out = {
+        "id": rec["id"],
+        "label": rec.get("label") or rec.get("raw"),
+        "lat": float(rec["lat"]),
+        "lon": float(rec["lon"]),
+        "precision": rec.get("precision") or "town",
+        "approximate": bool(rec.get("approximate")),
+    }
+    return out
+
+
+MAP_POINT_TYPES = {
+    "birth", "death", "baptism", "marriage", "census", "military",
+    "residence", "probate", "burial", "emigration", "immigration",
+}
+
+
+def build_map(tree: dict, private: dict, deceased_ids: set[str]) -> dict:
+    """Town-level map records for public-deceased people only."""
+    gazetteer = index_gazetteer(private)
+    people_by_id = {p["id"]: p for p in (private.get("people") or [])}
+    used_places: dict[str, dict] = {}
+    points: list[dict] = []
+    lines_used: dict[str, str] = {}
+
+    def resolve(*candidates: Any) -> dict | None:
+        for cand in candidates:
+            if not cand:
+                continue
+            rec = gazetteer.get(norm_place_key(town_level_place(cand) or cand))
+            if rec:
+                return rec
+        return None
+
+    def line_of(pid: str) -> tuple[str, str]:
+        person = people_by_id.get(pid) or {}
+        lid, label = family_line_for(person)
+        lines_used[lid] = label
+        return lid, label
+
+    for event in tree.get("events") or []:
+        pids = [pid for pid in (event.get("personIds") or []) if pid in deceased_ids]
+        if not pids or any(pid not in deceased_ids for pid in (event.get("personIds") or [])):
+            # Skip anything that touches a living or name-only person.
+            if any(pid not in deceased_ids for pid in (event.get("personIds") or [])):
+                continue
+            if not pids:
+                continue
+        place_info = event.get("place") or {}
+        rec = resolve(place_info.get("display"), place_info.get("registrationDistrict"))
+        if not rec:
+            continue
+        typ = str(event.get("type") or "other")
+        if typ not in MAP_POINT_TYPES:
+            typ = "other"
+        year = (event.get("date") or {}).get("year")
+        used_places[rec["id"]] = public_place(rec)
+        if isinstance(event.get("place"), dict):
+            event["place"]["placeId"] = rec["id"]
+            if rec.get("approximate"):
+                event["place"]["approximate"] = True
+        for pid in pids:
+            lid, _label = line_of(pid)
+            points.append({
+                "id": f"mp-{event['id']}-{pid}",
+                "personId": pid,
+                "eventId": event["id"],
+                "type": typ,
+                "year": year,
+                "placeId": rec["id"],
+                "line": lid,
+            })
+
+    # Life-move arcs: consecutive distinct places in a person's dated events.
+    # Canonicalise coincident pins (aliases such as Yarmouth / Great Yarmouth)
+    # and skip very short "moves" that are really the same parish or an
+    # approximate district centre sitting on top of the town.
+    canonical = _canonical_place_ids(used_places)
+    if canonical:
+        for pid, cid in canonical.items():
+            if pid != cid and pid in used_places:
+                del used_places[pid]
+        for pt in points:
+            pt["placeId"] = canonical.get(pt["placeId"], pt["placeId"])
+            pt["approximate"] = bool(used_places.get(pt["placeId"], {}).get("approximate")) or bool(pt.get("approximate"))
+        for event in tree.get("events") or []:
+            place = event.get("place")
+            if isinstance(place, dict) and place.get("placeId") in canonical:
+                place["placeId"] = canonical[place["placeId"]]
+
+    arcs: list[dict] = []
+    by_person: dict[str, list[dict]] = {}
+    for pt in points:
+        if pt.get("year"):
+            by_person.setdefault(pt["personId"], []).append(pt)
+    for pid, pts in by_person.items():
+        pts = sorted(pts, key=lambda p: (p["year"], p["type"] != "birth", p["id"]))
+        previous = None
+        for pt in pts:
+            if previous and previous["placeId"] != pt["placeId"]:
+                if _is_meaningful_move(used_places.get(previous["placeId"]), used_places.get(pt["placeId"])):
+                    arcs.append({
+                        "id": f"ma-life-{previous['id']}-{pt['id']}",
+                        "kind": "life",
+                        "personId": pid,
+                        "fromPlaceId": previous["placeId"],
+                        "toPlaceId": pt["placeId"],
+                        "fromYear": previous["year"],
+                        "year": pt["year"],
+                        "line": pt["line"],
+                    })
+            previous = pt
+
+    # Generational arcs: parent's birthplace to child's birthplace.
+    birth_point = {}
+    for pt in points:
+        if pt["type"] == "birth":
+            birth_point.setdefault(pt["personId"], pt)
+    for rel in tree.get("relationships") or []:
+        if rel.get("type") != "parent_child":
+            continue
+        parent_id = next((p["personId"] for p in rel.get("participants") or [] if p.get("role") == "parent"), None)
+        child_id = next((p["personId"] for p in rel.get("participants") or [] if p.get("role") == "child"), None)
+        if parent_id not in deceased_ids or child_id not in deceased_ids:
+            continue
+        src = birth_point.get(parent_id)
+        dst = birth_point.get(child_id)
+        if not src or not dst or src["placeId"] == dst["placeId"]:
+            continue
+        if not dst.get("year"):
+            continue
+        if not _is_meaningful_move(used_places.get(src["placeId"]), used_places.get(dst["placeId"])):
+            continue
+        lid, _ = line_of(child_id)
+        arcs.append({
+            "id": f"ma-gen-{parent_id}-{child_id}",
+            "kind": "generation",
+            "personId": child_id,
+            "fromPersonId": parent_id,
+            "fromPlaceId": src["placeId"],
+            "toPlaceId": dst["placeId"],
+            "fromYear": src.get("year"),
+            "year": dst["year"],
+            "line": lid,
+        })
+
+    ordered = []
+    seen = set()
+    for lid, label, _surnames in FAMILY_LINE_GROUPS:
+        if lid in lines_used:
+            ordered.append({"id": lid, "label": label})
+            seen.add(lid)
+    for lid, label in sorted(lines_used.items(), key=lambda x: x[1]):
+        if lid not in seen:
+            ordered.append({"id": lid, "label": label})
+
+    return {
+        "attribution": "Map data © OpenStreetMap contributors, style © OpenFreeMap.",
+        "yearStart": 1750,
+        "yearEnd": 2000,
+        "lines": ordered,
+        "places": sorted(used_places.values(), key=lambda p: p["label"]),
+        "points": points,
+        "arcs": arcs,
+    }
+
+
+def _haversine_km(a: dict, b: dict) -> float:
+    from math import radians, sin, cos, sqrt, atan2
+    lat1, lon1 = radians(float(a["lat"])), radians(float(a["lon"]))
+    lat2, lon2 = radians(float(b["lat"])), radians(float(b["lon"]))
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    h = sin(dlat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(dlon / 2) ** 2
+    return 6371.0 * 2 * atan2(sqrt(h), sqrt(1 - h))
+
+
+def _canonical_place_ids(places: dict[str, dict]) -> dict[str, str]:
+    """Map place ids that sit on the same pin to a preferred id."""
+    items = list(places.values())
+    # Union-find by nearly identical coordinates (about 80 metres).
+    parent = {p["id"]: p["id"] for p in items}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if abs(a["lat"] - b["lat"]) < 0.0008 and abs(a["lon"] - b["lon"]) < 0.0008:
+                union(a["id"], b["id"])
+            elif _haversine_km(a, b) < 0.25:
+                union(a["id"], b["id"])
+
+    groups: dict[str, list[dict]] = {}
+    for p in items:
+        groups.setdefault(find(p["id"]), []).append(p)
+
+    canonical: dict[str, str] = {}
+    rank = {"parish": 0, "town": 1, "district": 2, "country": 3}
+    for members in groups.values():
+        members = sorted(
+            members,
+            key=lambda p: (
+                int(p.get("approximate") or 0),
+                rank.get(p.get("precision") or "town", 9),
+                -len(p.get("label") or ""),
+                p["id"],
+            ),
+        )
+        winner = members[0]["id"]
+        for m in members:
+            canonical[m["id"]] = winner
+    return canonical
+
+
+def _is_meaningful_move(a: dict | None, b: dict | None) -> bool:
+    if not a or not b:
+        return False
+    if a["id"] == b["id"]:
+        return False
+    dist = _haversine_km(a, b)
+    if dist < 8:
+        # Neighbouring hamlets or a district centre sitting on the town.
+        return False
+    coarse = {"district", "country"}
+    if (a.get("precision") in coarse and a.get("approximate")) or (b.get("precision") in coarse and b.get("approximate")):
+        # Ignore "Great Bedwyn -> Wiltshire" where Wiltshire is only a county pin.
+        # Keep long journeys such as Germany (country, approximate) to York.
+        if dist < 50:
+            return False
+    return True
+
+
 def build(private: dict, now: datetime) -> dict:
     people_in = private["people"]
     people_by_id = {p["id"]: p for p in people_in}
@@ -561,7 +871,7 @@ def build(private: dict, now: datetime) -> dict:
                 conflicts_out.append({"topic": topic, "details": details})
 
     title = (private.get("meta") or {}).get("title") or "Family tree"
-    return {
+    tree = {
         "schemaVersion": 1,
         "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "title": title,
@@ -578,20 +888,39 @@ def build(private: dict, now: datetime) -> dict:
         "citations": citations,
         "conflicts": conflicts_out,
     }
+    tree["map"] = build_map(tree, private, deceased_ids)
+    return tree
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Filter private people.json into a public tree.json")
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--places", type=Path, help="Optional gazetteer JSON if not already on the private survey")
     args = parser.parse_args()
     private = load_json(args.input)
+    if args.places:
+        gaz = load_json(args.places)
+        if isinstance(gaz, dict) and "places" in gaz:
+            # Gazetteer file wins on ids; do not drop a survey copy if both exist.
+            existing = {p.get("raw"): p for p in (private.get("places") or []) if isinstance(p, dict)}
+            for rec in gaz["places"]:
+                existing[rec.get("raw")] = rec
+            private["places"] = list(existing.values())
+        elif isinstance(gaz, list):
+            private["places"] = gaz
     public = build(private, datetime.now(timezone.utc))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(public, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     living = sum(1 for p in public["people"] if p.get("living"))
     deceased = sum(1 for p in public["people"] if not p.get("living"))
-    print(f"Wrote {args.output} people={len(public['people'])} living={living} deceased={deceased} events={len(public['events'])} relationships={len(public['relationships'])}")
+    mmap = public.get("map") or {}
+    print(
+        f"Wrote {args.output} people={len(public['people'])} living={living} deceased={deceased} "
+        f"events={len(public['events'])} relationships={len(public['relationships'])} "
+        f"map_places={len(mmap.get('places') or [])} map_points={len(mmap.get('points') or [])} "
+        f"map_arcs={len(mmap.get('arcs') or [])}"
+    )
     return 0
 
 

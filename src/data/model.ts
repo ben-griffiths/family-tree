@@ -6,6 +6,11 @@ import type {
   Confidence,
   RawCitation,
   RawEvent,
+  RawMap,
+  RawMapArc,
+  RawMapLine,
+  RawMapPlace,
+  RawMapPoint,
   RawRelationship,
   RawSource,
   RawTree,
@@ -99,6 +104,67 @@ export interface Model {
   inferredPairs: Set<string>
   partnershipConfidence: Map<string, Confidence>
   parentConfidence: Map<string, Confidence>
+  /** Places and movements for deceased, public people. Null for bundles without places. */
+  map: MapModel | null
+}
+
+export interface MapModel {
+  places: Map<string, RawMapPlace>
+  points: RawMapPoint[]
+  arcs: RawMapArc[]
+  lines: RawMapLine[]
+  yearStart: number
+  yearEnd: number
+  attribution: string
+}
+
+const MAP_ATTRIBUTION = 'Map data © OpenStreetMap contributors, style © OpenFreeMap.'
+
+/**
+ * Second line of defence: the filter already drops living and name-only
+ * people from the map. Drop anything here that still names one, or that
+ * refers to a person or place we do not know.
+ */
+function buildMapModel(raw: RawMap | undefined, people: Map<string, Person>): MapModel | null {
+  if (!raw || !Array.isArray(raw.places) || !Array.isArray(raw.points)) return null
+  const isPublic = (id: string | undefined) => {
+    if (!id) return false
+    const p = people.get(id)
+    return !!p && !p.living
+  }
+  const places = new Map<string, RawMapPlace>()
+  for (const pl of raw.places) {
+    if (pl && Number.isFinite(pl.lat) && Number.isFinite(pl.lon)) places.set(pl.id, pl)
+  }
+  const points = raw.points.filter((pt) => isPublic(pt.personId) && places.has(pt.placeId))
+  const arcs = (raw.arcs ?? []).filter(
+    (a) =>
+      isPublic(a.personId) &&
+      (!a.fromPersonId || isPublic(a.fromPersonId)) &&
+      places.has(a.fromPlaceId) &&
+      places.has(a.toPlaceId) &&
+      a.fromPlaceId !== a.toPlaceId,
+  )
+  // Keep only places something still points at.
+  const used = new Set<string>()
+  for (const pt of points) used.add(pt.placeId)
+  for (const a of arcs) {
+    used.add(a.fromPlaceId)
+    used.add(a.toPlaceId)
+  }
+  for (const id of [...places.keys()]) if (!used.has(id)) places.delete(id)
+  if (places.size === 0) return null
+  const yearStart = Number.isFinite(raw.yearStart) ? raw.yearStart : 1750
+  const yearEnd = Number.isFinite(raw.yearEnd) && raw.yearEnd > yearStart ? raw.yearEnd : 2000
+  return {
+    places,
+    points,
+    arcs,
+    lines: raw.lines ?? [],
+    yearStart,
+    yearEnd,
+    attribution: raw.attribution || MAP_ATTRIBUTION,
+  }
 }
 
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
@@ -325,6 +391,7 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     inferredPairs,
     partnershipConfidence,
     parentConfidence,
+    map: buildMapModel(raw.map, people),
   }
 }
 

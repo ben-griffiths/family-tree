@@ -1,4 +1,4 @@
-﻿# Family tree website
+# Family tree website
 
 Static Vite + React + TypeScript site for Ben Griffiths' family tree. British English. Do not use em dashes (the punctuation mark) in any user-facing copy; use commas, colons, or hyphens instead.
 
@@ -6,13 +6,13 @@ Static Vite + React + TypeScript site for Ben Griffiths' family tree. British En
 
 - The git repository is PUBLIC (GitHub Pages).
 - The private research file is `C:\Users\Ben\Dev\family-tree-private\people.json`. It must NEVER be copied into this repository, committed, or imported by client code.
-- The only data file that may be committed is `public/data/tree.json`, already privacy-filtered.
+- The only data file that may be committed or deployed is `public/data/tree.enc.json`. Plaintext tree, survey, and gazetteer files must stay out of the repository.
 - Living people (and living-status unknown, born on or after 1925, with no death) appear as name plus relationship only. No birth dates, no places, no notes, no sources, no partner dates or places.
 - Deceased people may show dates, town-level places, sources, and confidence.
 - Never include addresses, emails, phone numbers, or current residences.
 - Generated portraits (later) must be labelled "Illustrated portrait, not a photograph." For now use initials or a silhouette. Support `portraits/<person-id>.webp` if the file exists.
 - `npm run privacy-check` must run during `npm test` / `npm run build` and fail the build on leaks.
-- Do not invent people, dates, or facts. Use only `public/data/tree.json`.
+- Do not invent people, dates, or facts. Use only the unlocked tree (from the encrypted bundle).
 
 ## Stack
 
@@ -65,3 +65,29 @@ npm run encrypt
 ```
 
 Do not commit `people.json` or plaintext `tree.json`.
+
+## Encrypted data (current)
+
+The published site is password-protected. The only data file that may be committed or deployed is `public/data/tree.enc.json` (AES-GCM ciphertext). Plaintext `tree.json`, `people.json`, `places.json`, and `geocode-cache.json` must stay out of this repository (they live in `C:\Users\Ben\Dev\family-tree-private\`). Client code reads the unlocked tree after the password gate; it must not import the private survey.
+
+Rebuild after private data changes:
+
+```
+python scripts/filter-public-tree.py --input ..\family-tree-private\people.json --output ..\family-tree-private\tree.json --places ..\family-tree-private\places.json
+npm run encrypt
+npm run privacy-check
+```
+
+Do not commit `people.json`, `places.json`, or plaintext `tree.json`. The privacy check must fail if coordinates or a gazetteer appear under `public/` or `dist/`, or if a living or name-only person appears on the map.
+
+## Map view
+
+`tree.map` is built by the filter for public-deceased people only (town or parish level). Shape:
+
+- `places[]`: `{ id, label, lat, lon, precision, approximate }`
+- `points[]`: `{ id, personId, eventId, type, year, placeId, line }`
+- `arcs[]`: `{ id, kind: "life"|"generation", personId, fromPersonId?, fromPlaceId, toPlaceId, fromYear, year, line }`
+- `lines[]`: `{ id, label }` for Griffiths, Gigg, Jackman, Eitel, Scoulding, Fruin, Williamson
+- `yearStart` 1750, `yearEnd` 2000, plus `attribution`
+
+Stack: MapLibre GL JS, OpenFreeMap vector styles (no API key), deck.gl arcs, client-side clustering. Optional NLS old OS overlay stays disabled unless a private, uncommitted key is supplied. Living and name-only people are excluded from the map entirely.
