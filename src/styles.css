@@ -563,6 +563,8 @@ a {
 
 .family .f3 path.link {
   pointer-events: visibleStroke;
+  stroke-linejoin: round;
+  fill: none;
 }
 .family .f3 path.link.edge--possible,
 .family .f3 path.link.edge--disputed {

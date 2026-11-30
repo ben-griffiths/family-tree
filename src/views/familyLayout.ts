@@ -295,3 +295,210 @@ export function watchZoomForCompact(familyEl: HTMLElement, chart: f3.Chart) {
   zoom.on('zoom.compact', () => applyCompactClass(familyEl, chart))
   applyCompactClass(familyEl, chart)
 }
+
+/** Card size must match FamilyView setCardDim. */
+export const CARD_W = 228
+export const CARD_H = 90
+
+type LinkNode = {
+  data: { id: string }
+  x: number
+  y: number
+  tid?: string
+}
+
+type LinkDatum = {
+  source: LinkNode | LinkNode[]
+  target: LinkNode | LinkNode[]
+  spouse?: boolean
+  is_ancestry?: boolean
+}
+
+const asNodes = (x: LinkNode | LinkNode[]): LinkNode[] => (Array.isArray(x) ? x : [x]).filter(Boolean)
+
+function coupleKey(link: LinkDatum): string {
+  if (link.spouse) {
+    const ids = [...asNodes(link.source), ...asNodes(link.target)].map((n) => n.data.id).sort()
+    return `sp:${ids.join(',')}`
+  }
+  const ancestry = Array.isArray(link.target)
+  const parents = ancestry ? asNodes(link.target) : asNodes(link.source)
+  const ids = [...new Set(parents.map((n) => n.data.id))].sort()
+  return `pc:${ids.join(',')}`
+}
+
+function uniqueParents(link: LinkDatum): LinkNode[] {
+  const ancestry = Array.isArray(link.target)
+  const parents = ancestry ? asNodes(link.target) : asNodes(link.source)
+  const seen = new Set<string>()
+  const out: LinkNode[] = []
+  for (const node of parents) {
+    const id = node?.data?.id
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(node)
+  }
+  return out
+}
+
+function childNode(link: LinkDatum): LinkNode | null {
+  const ancestry = Array.isArray(link.target)
+  const child = ancestry ? asNodes(link.source)[0] : asNodes(link.target)[0]
+  return child ?? null
+}
+
+/** Vertical-then-horizontal-then-vertical elbow with small rounded corners and no overshoot. */
+function elbowPath(x1: number, y1: number, midY: number, x2: number, y2: number, radius = 8): string {
+  const dirY1 = Math.sign(midY - y1) || 1
+  const dirX = Math.sign(x2 - x1)
+  const dirY2 = Math.sign(y2 - midY) || 1
+  if (dirX === 0) {
+    return `M${x1},${y1}L${x2},${y2}`
+  }
+  const r1 = Math.min(radius, Math.abs(midY - y1) / 2, Math.abs(x2 - x1) / 2)
+  const r2 = Math.min(radius, Math.abs(y2 - midY) / 2, Math.abs(x2 - x1) / 2)
+  return [
+    `M${x1},${y1}`,
+    `L${x1},${midY - dirY1 * r1}`,
+    `Q${x1},${midY} ${x1 + dirX * r1},${midY}`,
+    `L${x2 - dirX * r2},${midY}`,
+    `Q${x2},${midY} ${x2},${midY + dirY2 * r2}`,
+    `L${x2},${y2}`,
+  ].join('')
+}
+
+type CoupleGroup = {
+  key: string
+  parents: LinkNode[]
+  parentY: number
+  childY: number
+  midX: number
+  x0: number
+  x1: number
+  toward: number
+  links: { link: LinkDatum; child: LinkNode }[]
+}
+
+/**
+ * Redraw family-chart links so each couple has its own connector, bars on
+ * the same generation do not merge into one line, and d3.curveBasis cannot
+ * hook under a neighbouring card.
+ */
+export function rerouteFamilyLinks(svg: SVGElement | null) {
+  if (!svg) return
+  const sel = d3.select(svg).selectAll<SVGPathElement, LinkDatum>('path.link')
+  sel.interrupt('path')
+  sel.interrupt()
+  // The library fades links in on the same transition we interrupt, so they
+  // would otherwise stay at opacity 0.
+  sel.style('opacity', '1')
+
+  const groups = new Map<string, CoupleGroup>()
+  const spouseLinks: { link: LinkDatum; a: LinkNode; b: LinkNode }[] = []
+
+  sel.each(function (link) {
+    if (!link) return
+    if (link.spouse) {
+      const [a, b] = [...asNodes(link.source), ...asNodes(link.target)]
+      if (a && b) spouseLinks.push({ link, a, b })
+      return
+    }
+    const parents = uniqueParents(link)
+    const child = childNode(link)
+    if (!child || parents.length === 0) return
+    const key = coupleKey(link)
+    let group = groups.get(key)
+    if (!group) {
+      const parentY = parents.reduce((s, p) => s + p.y, 0) / parents.length
+      const midX =
+        parents.length === 1 ? parents[0].x : parents.reduce((s, p) => s + p.x, 0) / parents.length
+      const toward = Math.sign(child.y - parentY) || 1
+      group = {
+        key,
+        parents,
+        parentY,
+        childY: child.y,
+        midX,
+        x0: midX,
+        x1: midX,
+        toward,
+        links: [],
+      }
+      groups.set(key, group)
+    }
+    group.links.push({ link, child })
+    group.childY = child.y
+    group.x0 = Math.min(group.x0, child.x, group.midX)
+    group.x1 = Math.max(group.x1, child.x, group.midX)
+  })
+
+  // Visible marriage bar sits just below the parent cards, toward the children.
+  const barFromParents = (parentY: number, toward: number) => parentY + toward * (CARD_H / 2 - 2)
+
+  // Assign a mid-line lane to each couple so overlapping bars do not share a y.
+  const laneOf = new Map<string, number>()
+  const LANE = 11
+  const packed = [...groups.values()].sort((a, b) => a.x0 - b.x0 || a.midX - b.midX)
+  const buckets = new Map<string, CoupleGroup[]>()
+  for (const group of packed) {
+    const gap = `${Math.round(group.parentY)}:${Math.round(group.childY)}`
+    const list = buckets.get(gap) ?? []
+    list.push(group)
+    buckets.set(gap, list)
+  }
+  for (const list of buckets.values()) {
+    const lanes: { x1: number }[] = []
+    for (const group of list) {
+      let lane = 0
+      while (lanes[lane] && group.x0 < lanes[lane].x1 + 16) lane += 1
+      lanes[lane] = { x1: group.x1 }
+      laneOf.set(group.key, lane)
+    }
+  }
+
+  const midYOf = (group: CoupleGroup) => {
+    const top = barFromParents(group.parentY, group.toward)
+    const bottom = group.childY - group.toward * (CARD_H / 2)
+    const gap = bottom - top
+    // Place the first lane near the middle of the gap, then step toward the children.
+    const base = top + gap * 0.45
+    const lane = laneOf.get(group.key) ?? 0
+    const midY = base + group.toward * lane * LANE
+    // Keep the bar inside the gap so it does not run through a card.
+    if (group.toward > 0) return Math.max(top + 10, Math.min(bottom - 8, midY))
+    return Math.min(top - 10, Math.max(bottom + 8, midY))
+  }
+
+  const pathFor = new Map<LinkDatum, string>()
+
+  for (const group of groups.values()) {
+    const midY = midYOf(group)
+    const barY = barFromParents(group.parentY, group.toward)
+    for (const { link, child } of group.links) {
+      pathFor.set(link, elbowPath(child.x, child.y, midY, group.midX, barY))
+    }
+  }
+
+  for (const { link, a, b } of spouseLinks) {
+    const toward = 1 // descendants are below; a visible bar under the couple
+    // If this couple also has children, use the same toward as that group.
+    const key = `pc:${[a.data.id, b.data.id].sort().join(',')}`
+    const group = groups.get(key)
+    const dir = group?.toward ?? toward
+    const y = barFromParents((a.y + b.y) / 2, dir)
+    const left = Math.min(a.x, b.x)
+    const right = Math.max(a.x, b.x)
+    // Draw only in the gap between the cards, plus a short sit under each inner edge.
+    const inset = CARD_W / 2 - 10
+    const x1 = left + inset
+    const x2 = right - inset
+    pathFor.set(link, `M${x1},${y}L${x2},${y}`)
+  }
+
+  sel.attr('d', function (link) {
+    const drawn = pathFor.get(link)
+    if (drawn) return drawn
+    // Leave any unrecognised link as the library drew it.
+    return d3.select(this).attr('d') ?? ''
+  })
+}

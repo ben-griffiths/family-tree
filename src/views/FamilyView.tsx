@@ -13,6 +13,7 @@ import {
   applyGenerationDepth,
   fitReadable,
   patchTreeBeforeRender,
+  rerouteFamilyLinks,
   watchZoomForCompact,
 } from './familyLayout'
 
@@ -164,6 +165,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
       })
 
     chart.setAfterUpdate(() => {
+      rerouteFamilyLinks(chart.svg)
       d3.select(chart.svg)
         .selectAll<SVGPathElement, LinkDatum>('path.link')
         .each(function (l) {
