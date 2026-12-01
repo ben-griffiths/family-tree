@@ -39,7 +39,13 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock, onF
       <Search model={model} onPick={onPick} />
       <div className="masthead__tools">
         {onFeedback ? (
-          <button type="button" className="masthead__feedback" onClick={onFeedback}>
+          <button
+            type="button"
+            className="masthead__feedback"
+            onClick={onFeedback}
+            aria-label="Add a note"
+            title="Add a note"
+          >
             <svg className="masthead__feedback-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
               <path
                 d="M4.5 4.5h11v8.2h-3.6L8.2 15.6v-2.9H4.5V4.5Z"
@@ -50,8 +56,6 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock, onF
               />
               <path d="M7 8h6M7 10.2h4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
-            <span className="masthead__feedback-label masthead__feedback-label--full">Add a note</span>
-            <span className="masthead__feedback-label masthead__feedback-label--short">Add note</span>
           </button>
         ) : null}
         {onLock ? (
