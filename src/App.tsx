@@ -4,6 +4,7 @@ import type { RawTree } from './data/types'
 import { Header } from './components/Header'
 import { PersonDrawer } from './components/PersonDrawer'
 import { FeedbackModal } from './components/FeedbackModal'
+import { NoteInvite } from './components/NoteInvite'
 import { FocusTrail } from './components/FocusTrail'
 import { PasswordGate } from './components/PasswordGate'
 import { FamilyView } from './views/FamilyView'
@@ -211,18 +212,21 @@ export default function App() {
 
   return (
     <div className="app" data-view={route.view}>
-      <Header
-        model={model}
-        view={route.view}
-        focusId={focusId}
-        onViewChange={closePerson}
-        onLock={handleLock}
-        onFeedback={model.feedbackEmail ? () => setFeedbackAbout('') : undefined}
-        onPick={(id) => {
-          go(route.view === 'list' ? 'family' : route.view, id)
-          setSelected(id)
-        }}
-      />
+      <div className="app__top">
+        <Header
+          model={model}
+          view={route.view}
+          focusId={focusId}
+          onViewChange={closePerson}
+          onLock={handleLock}
+          onFeedback={model.feedbackEmail ? () => setFeedbackAbout('') : undefined}
+          onPick={(id) => {
+            go(route.view === 'list' ? 'family' : route.view, id)
+            setSelected(id)
+          }}
+        />
+        {model.feedbackEmail ? <NoteInvite onSend={() => setFeedbackAbout('')} /> : null}
+      </div>
       <FocusTrail model={model} trail={trail} focusId={focusId} view={route.view} />
       <main className="stage" id="main">
         {view}

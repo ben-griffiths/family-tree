@@ -50,7 +50,8 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock, onF
               />
               <path d="M7 8h6M7 10.2h4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
-            <span className="masthead__feedback-label">Feedback</span>
+            <span className="masthead__feedback-label masthead__feedback-label--full">Add a note</span>
+            <span className="masthead__feedback-label masthead__feedback-label--short">Add note</span>
           </button>
         ) : null}
         {onLock ? (

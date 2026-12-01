@@ -117,29 +117,38 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
               <p className="drawer__living">
                 Living. Only the name and family links are shown for living people.
               </p>
-            ) : (
-              <>
-                {person.story && (
-                  <section className="drawer__story">
-                    <h3 className="visually-hidden">About</h3>
-                    <p>{clean(person.story)}</p>
-                  </section>
-                )}
-                <LifeTimeline person={person} />
-              </>
-            )}
+            ) : person.story ? (
+              <section className="drawer__story">
+                <h3 className="visually-hidden">About</h3>
+                <p>{clean(person.story)}</p>
+              </section>
+            ) : null}
+
+            {onFeedback ? (
+              <button type="button" className="drawer__invite" onClick={() => onFeedback(person.name)}>
+                <svg className="drawer__invite-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+                  <path
+                    d="M4.5 4.5h11v8.2h-3.6L8.2 15.6v-2.9H4.5V4.5Z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M7 8h6M7 10.2h4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+                <span>
+                  Know a story, correction, or photo?
+                  <strong className="drawer__invite-action">Send a note</strong>
+                </span>
+              </button>
+            ) : null}
+
+            {!person.living && <LifeTimeline person={person} />}
 
             <Family model={model} person={person} onOpen={onOpen} />
 
             {!person.living && <Sources person={person} />}
 
-            {onFeedback ? (
-              <p className="drawer__feedback">
-                <button type="button" className="linkish" onClick={() => onFeedback(person.name)}>
-                  Suggest a correction or share a photo
-                </button>
-              </p>
-            ) : null}
           </div>
         </>
       )}
