@@ -217,10 +217,31 @@ function sameBothParentNodes(a: TreeNode, b: TreeNode) {
   return sameBothParents(parentIdsOf(a), parentIdsOf(b))
 }
 
+/** An ancestor family: the parents and the children they sit over. Used to score a layout. */
+type UpUnit = { parents: TreeNode[]; kids: TreeNode[] }
+
 type LayoutCtx = {
   nodeSep: number
   ancestorSibs: Map<TreeNode, TreeNode[]>
   placed: Set<TreeNode>
+  units: UpUnit[]
+  /**
+   * How two colliding families above a couple move apart. `lean`: below the
+   * focus couple only the block on the outer side of the chart moves, into
+   * free space. `even`: both blocks move half the distance.
+   */
+  split: 'lean' | 'even'
+}
+
+/** Total horizontal distance between each set of parents and the centre of their children. */
+function driftOf(units: UpUnit[]): number {
+  let sum = 0
+  for (const u of units) {
+    const px = u.parents.reduce((s, p) => s + p.x, 0) / u.parents.length
+    const kx = u.kids.map((k) => k.x)
+    sum += Math.abs(px - (Math.min(...kx) + Math.max(...kx)) / 2)
+  }
+  return sum
 }
 
 /**
@@ -231,7 +252,14 @@ type LayoutCtx = {
  * rightmost card of his subtree's row and the mother the leftmost of hers, one
  * card step apart. Wider families further up shift outward as whole blocks.
  */
-function upShape(person: TreeNode, sibs: TreeNode[], sibSide: number, ctx: LayoutCtx, reserve = 0): Shape {
+function upShape(
+  person: TreeNode,
+  sibs: TreeNode[],
+  sibSide: number,
+  ctx: LayoutCtx,
+  reserve = 0,
+  lean = 0,
+): Shape {
   const { nodeSep } = ctx
   const shape = emptyShape()
   addItem(shape, person, 0)
@@ -257,26 +285,34 @@ function upShape(person: TreeNode, sibs: TreeNode[], sibSide: number, ctx: Layou
 
   if (parents.length >= 2) {
     const [father, mother] = parents
-    const left = upShape(father, ctx.ancestorSibs.get(father) ?? [], -1, ctx)
-    const right = upShape(mother, ctx.ancestorSibs.get(mother) ?? [], 1, ctx)
+    // Below the focus couple every family leans one way: the father's side of
+    // the chart grows left and the mother's side grows right.
+    const left = upShape(father, ctx.ancestorSibs.get(father) ?? [], -1, ctx, 0, lean || -1)
+    const right = upShape(mother, ctx.ancestorSibs.get(mother) ?? [], 1, ctx, 0, lean || 1)
     // The couple is rigid: mother exactly one card step right of father.
-    // If the two families above would collide, those upper blocks move
-    // outward as whole units instead of prising the couple apart.
+    // If the two families above would collide, those upper blocks move apart
+    // as whole units instead of prising the couple apart. With the `lean`
+    // split only the block on the outer side of the chart moves, into free
+    // space; moving the inner block pushes it toward the other half of the
+    // chart, which can force a bigger shift one generation down.
     const coupleRow = rowKey(father)
     const [leftRow, leftUp] = splitRow(left, coupleRow)
     const [rightRow, rightUp] = splitRow(right, coupleRow)
     const need = offsetToClear(leftUp, rightUp, () => nodeSep + FAMILY_GAP)
     const extra = Number.isFinite(need) ? Math.max(0, need - nodeSep) : 0
+    const share = ctx.split === 'even' || lean === 0 ? 0.5 : lean < 0 ? 1 : 0
     const couple = emptyShape()
     mergeInto(couple, leftRow, 0)
     mergeInto(couple, rightRow, nodeSep)
-    mergeInto(couple, leftUp, -extra / 2)
-    mergeInto(couple, rightUp, nodeSep + extra / 2)
+    mergeInto(couple, leftUp, -extra * share)
+    mergeInto(couple, rightUp, nodeSep + extra * (1 - share))
+    ctx.units.push({ parents: [father, mother], kids: [person, ...full] })
     mergeInto(shape, couple, kidsCentre - nodeSep / 2)
   } else {
     const only = parents[0]
-    const above = upShape(only, ctx.ancestorSibs.get(only) ?? [], sibSide, ctx)
+    const above = upShape(only, ctx.ancestorSibs.get(only) ?? [], sibSide, ctx, 0, lean || sibSide)
     mergeInto(shape, above, kidsCentre)
+    ctx.units.push({ parents: [only], kids: [person, ...full] })
   }
   return shape
 }
@@ -355,16 +391,8 @@ function downShape(person: TreeNode, ctx: LayoutCtx): Shape {
   return shape
 }
 
-/**
- * Place every generation as nested family blocks so couples are never split,
- * children stay together under their parents, and each generation keeps the
- * left-to-right order of the one below.
- */
-function layoutSubtrees(tree: ChartTree, nodeSep: number, ancestorSibs: Map<TreeNode, TreeNode[]>) {
-  const main = tree.data.find((d) => d.data.id === tree.main_id && !d.added && !d.sibling && !d.is_ancestry)
-  if (!main) return
-  const ctx: LayoutCtx = { nodeSep, ancestorSibs, placed: new Set() }
-
+function placeBlocks(tree: ChartTree, main: TreeNode, ctx: LayoutCtx) {
+  const { nodeSep } = ctx
   const down = downShape(main, ctx)
   const mainSibs = tree.data.filter((d) => d.sibling && !d.is_ancestry && rowKey(d) === rowKey(main))
   const sibSide = (main.spouses ?? []).length ? -spouseSideOf(main) : -1
@@ -389,6 +417,32 @@ function layoutSubtrees(tree: ChartTree, nodeSep: number, ancestorSibs: Map<Tree
     addItem(all, node, x)
     node.x = x
   }
+}
+
+/**
+ * Place every generation as nested family blocks so couples are never split,
+ * children stay together under their parents, and each generation keeps the
+ * left-to-right order of the one below.
+ */
+function layoutSubtrees(tree: ChartTree, nodeSep: number, ancestorSibs: Map<TreeNode, TreeNode[]>) {
+  const main = tree.data.find((d) => d.data.id === tree.main_id && !d.added && !d.sibling && !d.is_ancestry)
+  if (!main) return
+  const start = new Map(tree.data.map((d) => [d, d.x]))
+
+  // Lay the chart out both ways and keep the one whose parents sit closest
+  // over their children, then the narrower one.
+  let best: { x: Map<TreeNode, number>; drift: number; width: number } | null = null
+  for (const split of ['lean', 'even'] as const) {
+    for (const [d, x] of start) d.x = x
+    const ctx: LayoutCtx = { nodeSep, ancestorSibs, placed: new Set(), units: [], split }
+    placeBlocks(tree, main, ctx)
+    const xs = tree.data.map((d) => d.x)
+    const result = { x: new Map(tree.data.map((d) => [d, d.x])), drift: driftOf(ctx.units), width: Math.max(...xs) - Math.min(...xs) }
+    const better =
+      !best || result.drift < best.drift - 1 || (Math.abs(result.drift - best.drift) <= 1 && result.width < best.width - 1)
+    if (better) best = result
+  }
+  if (best) for (const [d, x] of best.x) d.x = x
 
   // Keep the library's link anchors in step with the new positions.
   for (const d of tree.data) {
@@ -490,10 +544,30 @@ export function fitReadable(chart: f3.Chart, duration: number, panelOpen = false
   // and centre on the focus person so every generation still fits vertically.
   if (k < minK) k = Math.min(Math.max(minK, Math.min(kHeight, 1)), 1)
 
-  const fitsX = treeW * k <= width - padX / 2
+  // When the whole tree is too wide, frame the focus person with their
+  // parents and grandparents, so the nearest lines up are on screen, and
+  // shrink a little (never below the readable floor) to fit them.
+  const core: TreeNode[] = main ? [main] : []
+  for (const p of main?.parents ?? []) {
+    core.push(p)
+    for (const gp of p.parents ?? []) core.push(gp)
+  }
+  const cxs = core.map((d) => d.x)
+  const coreX0 = cxs.length ? Math.min(...cxs) : x0
+  const coreX1 = cxs.length ? Math.max(...cxs) : x1
+
+  let fitsX = treeW * k <= width - padX / 2
+  if (!fitsX) {
+    const coreW = coreX1 - coreX0 + 228
+    k = Math.min(k, Math.max(minK, (width - padX) / coreW))
+    fitsX = treeW * k <= width - padX / 2
+  }
   const fitsY = treeH * k <= height - padY / 2
-  const cx = fitsX ? (x0 + x1) / 2 : (main?.x ?? (x0 + x1) / 2)
-  const cy = fitsY ? (y0 + y1) / 2 : (main?.y ?? (y0 + y1) / 2)
+  const cx = fitsX ? (x0 + x1) / 2 : (coreX0 + coreX1) / 2
+  // Vertically, frame the same nearby generations plus any children, so a
+  // focus person with no descendants does not leave the lower half empty.
+  const cys = [...core, ...((main as { children?: TreeNode[] } | undefined)?.children ?? [])].map((d) => d.y)
+  const cy = fitsY || !cys.length ? (y0 + y1) / 2 : (Math.min(...cys) + Math.max(...cys)) / 2
   const t = d3.zoomIdentity.translate(width / 2 - cx * k, height / 2 - cy * k).scale(k)
   const sel = d3.select(canvas as Element)
   if (duration > 0) sel.transition().duration(duration).call(zoom.transform, t)

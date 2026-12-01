@@ -98,3 +98,10 @@ Follow-ups:
 - Consider adding "© OpenMapTiles" to the credit (OpenFreeMap's TileJSON lists it). For now the sentence from the tree is shown as specified.
 - The drawer's "The chart is centred on this person" wording also appears on the map.
 - NLS overlay: obtain a non-commercial MapTiler key for the NLS six-inch (1888-1913) tileset, restrict it by referrer, and put the template in `.env.local` only.
+
+## Family chart line audit (2026-12-01)
+
+- **Finding:** no relationship line was missing. family-chart already links ancestor siblings (they carry `parents`), and the stale-link removal only drops exit links. Both the Node check and the real DOM show every parent-child and marriage line among visible cards. The "missing" look came from geometry: parent couples sat up to 1,650px to the side of their children, so sibling bars ran off-screen while the parents' own siblings sat directly above the children with no line down.
+- **Fix:** colliding upper families now move apart on the chart's outer side only (`split: 'lean'`), instead of half each way, which used to push the inner family into the other half of the chart and compound one generation down. The layout runs both ways and keeps the one with less parent drift, then the narrower one. `fitReadable` frames the focus person, parents and grandparents when the whole tree is too wide.
+- **Remaining drift is structural:** with couples kept adjacent and siblings on the outer side, the inner partner's siblings (for example the focus person's paternal grandmother's five siblings and maternal grandfather's five) fill the space above the focus generation. Going lower would need a product decision, such as collapsing ancestor siblings.
+- **Checks:** `npm run check-layout` builds the expected links from the data (rels of each visible card, keyed per card so pedigree-collapse copies are checked separately), uses the library's own `createLinks`, and fails on missing parent or marriage lines, floating cards, and lines hidden under other cards. It also reports crossings, drift and width.
