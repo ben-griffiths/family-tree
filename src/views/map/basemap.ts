@@ -6,9 +6,6 @@ import type { LayerSpecification, StyleSpecification } from 'maplibre-gl'
 
 export const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty'
 
-export const NLS_LAYER_ID = 'nls-os-six-inch'
-export const NLS_ATTRIBUTION = 'Historic maps reproduced with the permission of the National Library of Scotland.'
-
 const C = {
   paper: '#ebe5d3',
   wood: '#ddd6bd',
@@ -131,33 +128,13 @@ function restyle(input: LayerSpecification): LayerSpecification | null {
   return layer as unknown as LayerSpecification
 }
 
-export function atlasStyle(src: StyleSpecification, nlsTileUrl?: string): StyleSpecification {
+export function atlasStyle(src: StyleSpecification): StyleSpecification {
   const layers: LayerSpecification[] = []
   for (const l of src.layers) {
     const out = restyle(l)
     if (out) layers.push(out)
   }
-  const sources = { ...src.sources }
-  if (nlsTileUrl) {
-    sources.nls = {
-      type: 'raster',
-      tiles: [nlsTileUrl],
-      tileSize: 256,
-      // Great Britain only; the six-inch series does not cover the Continent.
-      bounds: [-8.8, 49.8, 2.0, 60.9],
-      attribution: NLS_ATTRIBUTION,
-    }
-    const nls = {
-      id: NLS_LAYER_ID,
-      type: 'raster',
-      source: 'nls',
-      layout: { visibility: 'none' },
-      paint: { 'raster-opacity': 0.8, 'raster-saturation': -0.35 },
-    } as unknown as LayerSpecification
-    const firstSymbol = layers.findIndex((l) => l.type === 'symbol')
-    layers.splice(firstSymbol < 0 ? layers.length : firstSymbol, 0, nls)
-  }
-  return { ...src, sources, layers }
+  return { ...src, layers }
 }
 
 /** Used when the base map cannot be reached: plain paper, pins still work. */
@@ -167,15 +144,4 @@ export function paperStyle(): StyleSpecification {
     sources: {},
     layers: [{ id: 'background', type: 'background', paint: { 'background-color': C.paper } }],
   }
-}
-
-/**
- * The historic layer is off unless a private, uncommitted config supplies a
- * full tile URL template (including any key), for example in .env.local:
- * VITE_NLS_TILE_URL=https://api.maptiler.com/tiles/<nls-six-inch-tileset>/{z}/{x}/{y}.jpg?key=...
- * Note: anything set at build time is visible in the shipped JavaScript.
- */
-export function nlsTileUrl(): string | undefined {
-  const v = import.meta.env.VITE_NLS_TILE_URL as string | undefined
-  return v && /^https:\/\/.+\{z\}.+\{x\}.+\{y\}/.test(v) ? v : undefined
 }

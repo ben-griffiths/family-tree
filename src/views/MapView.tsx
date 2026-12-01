@@ -9,7 +9,7 @@ import type { ViewProps } from '../App'
 import type { MapModel, Model, Person } from '../data/model'
 import type { RawMapPlace, RawMapPoint } from '../data/types'
 import { EVENT_LABEL } from '../data/format'
-import { NLS_ATTRIBUTION, NLS_LAYER_ID, OPENFREEMAP_STYLE, atlasStyle, nlsTileUrl, paperStyle } from './map/basemap'
+import { OPENFREEMAP_STYLE, atlasStyle, paperStyle } from './map/basemap'
 import { EventMark, MARK_LABEL, lineColour, lineRgb, markKind, type MarkKind } from './map/marks'
 
 // The British Isles with a margin of north-west Europe (Cambrai, the Rhineland).
@@ -198,7 +198,6 @@ function AtlasMap({
   onOpen: (id: string) => void
 }) {
   const reduced = useReducedMotion()
-  const nlsUrl = useMemo(() => nlsTileUrl(), [])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -219,8 +218,6 @@ function AtlasMap({
   const [slots, setSlots] = useState<Map<string, HTMLDivElement>>(() => new Map())
   const [pop, setPop] = useState<string | null>(null)
   const [popXY, setPopXY] = useState<{ x: number; y: number } | null>(null)
-  const [osOn, setOsOn] = useState(false)
-
   // ---------- Time ----------
   const [year, setYearState] = useState(map.yearEnd)
   const yearRef = useRef(map.yearEnd)
@@ -436,7 +433,7 @@ function AtlasMap({
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         return r.json() as Promise<StyleSpecification>
       })
-      .then((style) => create(atlasStyle(style, nlsUrl)))
+      .then((style) => create(atlasStyle(style)))
       .catch(() => {
         if (cancelled) return
         setBaseFailed(true)
@@ -456,7 +453,7 @@ function AtlasMap({
       setReady(false)
       setSlots(new Map())
     }
-  }, [nlsUrl])
+  }, [])
 
   const framePadding = useCallback(() => {
     const bar = barRef.current?.offsetHeight ?? 120
@@ -485,13 +482,6 @@ function AtlasMap({
     const b = boundsOf([...ids].map((id) => map.places.get(id)).filter((p): p is RawMapPlace => !!p))
     if (b) m.fitBounds(b, { padding: framePadding(), maxZoom: 8, duration: reduced ? 0 : 1100 })
   }, [focusId, ready, map, framePadding, reduced])
-
-  // Historic overlay (only present when a private key was configured).
-  useEffect(() => {
-    const m = mapRef.current
-    if (!m || !ready || !nlsUrl || !m.getLayer(NLS_LAYER_ID)) return
-    m.setLayoutProperty(NLS_LAYER_ID, 'visibility', osOn ? 'visible' : 'none')
-  }, [osOn, ready, nlsUrl])
 
   // ---------- Markers ----------
   useEffect(() => {
@@ -626,26 +616,6 @@ function AtlasMap({
         />
       )}
 
-      <div className="maplayers">
-        <label className={`maptoggle${nlsUrl ? '' : ' maptoggle--off'}`}>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={osOn}
-            disabled={!nlsUrl}
-            aria-describedby="nls-note"
-            onChange={(e) => setOsOn(e.target.checked)}
-          />
-          <span className="maptoggle__track" aria-hidden="true" />
-          Old OS map
-        </label>
-        <p id="nls-note" className="maplayers__note">
-          {nlsUrl
-            ? 'Six-inch Ordnance Survey, 1888 to 1913, from the National Library of Scotland.'
-            : 'Needs a private National Library of Scotland key, which is not shipped with this site.'}
-        </p>
-      </div>
-
       <div className="map-zoom" role="group" aria-label="Zoom">
         <button type="button" className="icon-btn" onClick={() => zoomBy(1)} aria-label="Zoom in">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
@@ -747,14 +717,6 @@ function AtlasMap({
               OpenFreeMap
             </a>
             .
-            {osOn ? (
-              <>
-                {' '}
-                <a href="https://maps.nls.uk/" target="_blank" rel="noreferrer">
-                  {NLS_ATTRIBUTION}
-                </a>
-              </>
-            ) : null}
           </p>
         </div>
       </div>
