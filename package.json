@@ -12,6 +12,7 @@
     "build": "tsc -b && vite build",
     "postbuild": "npm run privacy-check",
     "preview": "vite preview",
+    "check-layout": "rolldown scripts/check-layout.ts -p node -f esm -o node_modules/.cache/check-layout.mjs --log-level warn && node node_modules/.cache/check-layout.mjs",
     "test": "npm run privacy-check && tsc -b",
     "predev": "npm run portraits"
   },

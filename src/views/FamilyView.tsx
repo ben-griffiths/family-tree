@@ -14,6 +14,8 @@ import {
   applyCompactClass,
   applyGenerationDepth,
   fitReadable,
+  LEVEL_SEP,
+  NODE_SEP,
   patchTreeBeforeRender,
   rerouteFamilyLinks,
   watchZoomForCompact,
@@ -141,8 +143,8 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
     const chart = f3
       .createChart(cont, toChartData(model) as unknown as f3.Data)
       .setTransitionTime(transition())
-      .setCardXSpacing(250)
-      .setCardYSpacing(170)
+      .setCardXSpacing(NODE_SEP)
+      .setCardYSpacing(LEVEL_SEP)
       .setShowSiblingsOfMain(true)
       .setSingleParentEmptyCard(false)
 
@@ -171,7 +173,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
       })
 
     chart.setAfterUpdate(() => {
-      rerouteFamilyLinks(chart.svg)
+      rerouteFamilyLinks(chart.svg, chart.store.getTree() as unknown as { data: unknown[] })
       d3.select(chart.svg)
         .selectAll<SVGPathElement, LinkDatum>('path.link')
         .each(function (l) {

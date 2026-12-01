@@ -5,6 +5,9 @@ export const CLOSE_ANCESTRY_DEPTH = 4
 export const CLOSE_PROGENY_DEPTH = 3
 export const COMPACT_ZOOM = 0.62
 export const TINY_ZOOM = 0.4
+/** Vertical distance between generations; leaves room for separate bar lanes. */
+export const LEVEL_SEP = 214
+export const NODE_SEP = 250
 
 type StashPerson = {
   id: string
@@ -21,6 +24,7 @@ export type TreeNode = {
   spouses?: TreeNode[]
   coparent?: TreeNode
   parents?: TreeNode[]
+  children?: TreeNode[]
   parent?: TreeNode
   is_ancestry?: boolean
   x: number
@@ -102,408 +106,311 @@ function parentNodesFor(tree: ChartTree, parentIds: string[]): TreeNode[] {
   return found
 }
 
-/** Add uncles, aunts, and half-siblings of people on the ancestry, then pack each row. */
-function addAncestorSiblings(tree: ChartTree, nodeSep: number) {
+/**
+ * Add uncles, aunts, and half-siblings of people on the ancestry. Returns
+ * each ancestor's added siblings so the subtree layout can seat them on the
+ * outer side of that ancestor.
+ */
+function addAncestorSiblings(tree: ChartTree): Map<TreeNode, TreeNode[]> {
+  const out = new Map<TreeNode, TreeNode[]>()
   const stash: StashPerson[] = tree.data_stash ?? []
   const present = new Set(tree.data.map((d) => d.data.id))
-  const anchors = tree.data.filter((d) => d.is_ancestry && !d.sibling && !d.added && !isStub(d.data))
+  const anchors = tree.data
+    .filter((d) => d.is_ancestry && !d.sibling && !d.added && !isStub(d.data))
+    // Nearest generations first, so a sibling attaches to the closest anchor.
+    .sort((a, b) => b.y - a.y || a.x - b.x)
 
-  type Pending = { person: StashPerson; anchor: TreeNode }
-  const pending: Pending[] = []
   for (const anchor of anchors) {
-    const parentIds = (anchor.data.rels?.parents ?? []).map(String).filter(Boolean)
+    const parentIds = parentIdsOf(anchor)
     if (parentIds.length === 0) continue
     for (const cand of stash) {
       if (isStub(cand) || cand.id === anchor.data.id || present.has(cand.id)) continue
       const candParents = (cand.rels?.parents ?? []).map(String)
       if (!sharesAParent(parentIds, candParents)) continue
-      pending.push({ person: cand, anchor })
+      const fromAnchor = (anchor.parents ?? []).filter((p) => candParents.includes(p.data.id))
+      const parents = fromAnchor.length ? fromAnchor : parentNodesFor(tree, candParents)
+      // Beyond the depth limit the shared parent is not drawn, so a sibling
+      // would float with no connector. Leave them for the deeper view.
+      if (parents.length === 0) continue
       present.add(cand.id)
-    }
-  }
-  if (pending.length === 0) return
-
-  const byAnchor = new Map<TreeNode, StashPerson[]>()
-  for (const item of pending) {
-    const list = byAnchor.get(item.anchor) ?? []
-    list.push(item.person)
-    byAnchor.set(item.anchor, list)
-  }
-
-  for (const [anchor, sibs] of byAnchor) {
-    const coparent = anchor.coparent
-    const dir = coparent ? (anchor.x <= coparent.x ? -1 : 1) : anchor.x >= 0 ? 1 : -1
-    const edge = coparent
-      ? dir < 0
-        ? Math.min(anchor.x, coparent.x)
-        : Math.max(anchor.x, coparent.x)
-      : anchor.x
-    sibs.forEach((person, i) => {
-      const parents = parentNodesFor(tree, (person.rels?.parents ?? []).map(String))
       const node: TreeNode = {
-        data: person,
+        data: cand,
         sibling: true,
         is_ancestry: true,
-        x: edge + dir * nodeSep * (i + 1),
+        x: anchor.x,
         y: anchor.y,
         depth: anchor.depth,
-        tid: `${person.id}--ancsib`,
+        tid: `${cand.id}--ancsib`,
         parents,
         parent: parents[0] ?? anchor,
       }
       tree.data.push(node)
-    })
+      const list = out.get(anchor) ?? []
+      list.push(node)
+      out.set(anchor, list)
+    }
   }
-}
-
-type FamilyBlock = {
-  cores: TreeNode[]
-  leftSibs: TreeNode[]
-  rightSibs: TreeNode[]
+  return out
 }
 
 function parentIdsOf(node: TreeNode): string[] {
   return (node.data.rels?.parents ?? []).map(String).filter(Boolean)
 }
 
-function sharedParentCount(a: TreeNode, b: TreeNode): number {
-  const other = new Set(parentIdsOf(b))
-  return parentIdsOf(a).filter((id) => other.has(id)).length
+/* ------------------------------------------------------------------------ */
+/* Subtree block layout                                                     */
+/* ------------------------------------------------------------------------ */
+
+/** Extra space between neighbouring families, on top of the card spacing. */
+export const FAMILY_GAP = 56
+
+type Placement = { node: TreeNode; x: number }
+type Shape = {
+  items: Placement[]
+  /** Row key (rounded y) to [leftmost, rightmost] card centre. */
+  contour: Map<number, [number, number]>
 }
 
-function partnerOnRow(node: TreeNode, row: TreeNode[]): TreeNode | undefined {
-  const hinted = [node.coparent, node.spouse, ...(node.spouses ?? [])].filter((n): n is TreeNode => !!n)
-  for (const cand of hinted) {
-    if (cand !== node && row.includes(cand)) return cand
-  }
-  const ids = new Set((node.data.rels?.spouses ?? []).map(String))
-  if (ids.size === 0) return undefined
-  return row.find((n) => n !== node && ids.has(n.data.id))
+const rowKey = (n: TreeNode) => Math.round(n.y)
+
+function emptyShape(): Shape {
+  return { items: [], contour: new Map() }
 }
 
-function coreCenter(block: FamilyBlock): number {
-  return block.cores.reduce((s, n) => s + n.x, 0) / block.cores.length
+function addItem(shape: Shape, node: TreeNode, x: number) {
+  shape.items.push({ node, x })
+  const key = rowKey(node)
+  const c = shape.contour.get(key)
+  if (!c) shape.contour.set(key, [x, x])
+  else shape.contour.set(key, [Math.min(c[0], x), Math.max(c[1], x)])
 }
 
-function bloodChildren(cores: TreeNode[], childRow: TreeNode[]): TreeNode[] {
-  const ids = new Set(cores.map((c) => c.data.id))
-  return childRow.filter((n) => parentIdsOf(n).some((id) => ids.has(id)))
-}
-
-/**
- * Group a generation into family blocks: a couple (or single person) with
- * that person's siblings packed on their outer side, never between the couple
- * and never between unrelated families.
- */
-function buildBlocks(row: TreeNode[]): FamilyBlock[] {
-  const used = new Set<TreeNode>()
-  const blocks: FamilyBlock[] = []
-
-  const cores = [...row].filter((n) => !n.sibling && !isStub(n.data)).sort((a, b) => a.x - b.x)
-  for (const node of cores) {
-    if (used.has(node)) continue
-    const partner = partnerOnRow(node, row)
-    const pair =
-      partner && !partner.sibling && !used.has(partner)
-        ? [node, partner].sort((a, b) => a.x - b.x)
-        : [node]
-    for (const n of pair) used.add(n)
-    blocks.push({ cores: pair, leftSibs: [], rightSibs: [] })
-  }
-
-  const leftovers = row.filter((n) => !used.has(n) && !isStub(n.data))
-  for (const sib of leftovers) {
-    let best: FamilyBlock | undefined
-    let bestScore = 0
-    let bestCore: TreeNode | undefined
-    for (const block of blocks) {
-      for (const core of block.cores) {
-        const score = sharedParentCount(sib, core)
-        if (score > bestScore) {
-          bestScore = score
-          best = block
-          bestCore = core
-        }
-      }
-    }
-    if (!best || !bestCore || bestScore === 0) {
-      blocks.push({ cores: [sib], leftSibs: [], rightSibs: [] })
-      used.add(sib)
-      continue
-    }
-    const left = best.cores[0]
-    const right = best.cores[best.cores.length - 1]
-    if (best.cores.length === 2 && bestCore === right && left !== right) best.rightSibs.push(sib)
-    else if (best.cores.length === 2 && bestCore === left && left !== right) best.leftSibs.push(sib)
-    else if (sib.x <= bestCore.x) best.leftSibs.push(sib)
-    else best.rightSibs.push(sib)
-    used.add(sib)
-  }
-
-  return blocks
-}
-
-function coreExtent(block: FamilyBlock, coreCentre: number, nodeSep: number) {
-  const coreWidth = (block.cores.length - 1) * nodeSep
-  return { left: coreCentre - coreWidth / 2, right: coreCentre + coreWidth / 2 }
-}
-
-function slotsBetween(leftCoreRight: number, rightCoreLeft: number, nodeSep: number) {
-  return Math.max(0, Math.round((rightCoreLeft - leftCoreRight) / nodeSep) - 1)
+function mergeInto(target: Shape, source: Shape, dx: number) {
+  for (const it of source.items) addItem(target, it.node, it.x + dx)
 }
 
 /**
- * Pack couples above their children first (cores only). A large sibling wing
- * must not shove another parent couple across the row. Siblings then fill the
- * gaps beside their own couple, overflowing to the couple's other side if the
- * near-side gap is too tight.
+ * Smallest offset for `right` so that, on every shared row, it sits clear of
+ * `left`. `gapFor` gives the required centre-to-centre distance per row.
  */
-function packBlocks(blocks: FamilyBlock[], desired: number[], nodeSep: number) {
-  if (blocks.length === 0) return
-  const order = blocks.map((_, i) => i).sort((a, b) => desired[a] - desired[b] || coreCenter(blocks[a]) - coreCenter(blocks[b]))
-  const ordered = order.map((i) => blocks[i])
-  const want = order.map((i) => desired[i])
-  let centres = want.slice()
-
-  // 1. Separate overlapping cores only, so a wide sibling group cannot evict a neighbour.
-  for (let iter = 0; iter < 48; iter++) {
-    let moved = false
-    for (let i = 0; i < ordered.length - 1; i++) {
-      const a = coreExtent(ordered[i], centres[i], nodeSep)
-      const b = coreExtent(ordered[i + 1], centres[i + 1], nodeSep)
-      const need = nodeSep - (b.left - a.right)
-      if (need > 0.5) {
-        centres[i] -= need / 2
-        centres[i + 1] += need / 2
-        moved = true
-      }
-    }
-    if (!moved) break
+function offsetToClear(left: Shape, right: Shape, gapFor: (row: number) => number): number {
+  let dx = -Infinity
+  for (const [row, [rl]] of right.contour) {
+    const lc = left.contour.get(row)
+    if (!lc) continue
+    dx = Math.max(dx, lc[1] - rl + gapFor(row))
   }
+  return dx
+}
 
-  // 2. Pull each core back toward its children as far as neighbours allow.
-  for (let iter = 0; iter < 24; iter++) {
-    let moved = false
-    for (let i = 0; i < ordered.length; i++) {
-      const delta = want[i] - centres[i]
-      if (Math.abs(delta) < 0.5) continue
-      let next = want[i]
-      if (i > 0) {
-        const left = coreExtent(ordered[i - 1], centres[i - 1], nodeSep)
-        const minCentre = left.right + nodeSep + ((ordered[i].cores.length - 1) * nodeSep) / 2
-        if (next < minCentre) next = minCentre
-      }
-      if (i < ordered.length - 1) {
-        const right = coreExtent(ordered[i + 1], centres[i + 1], nodeSep)
-        const maxCentre = right.left - nodeSep - ((ordered[i].cores.length - 1) * nodeSep) / 2
-        if (next > maxCentre) next = maxCentre
-      }
-      if (Math.abs(next - centres[i]) > 0.5) {
-        centres[i] = next
-        moved = true
-      }
-    }
-    if (!moved) break
-  }
+/** Split a shape into the cards on one row and everything else. */
+function splitRow(shape: Shape, row: number): [Shape, Shape] {
+  const on = emptyShape()
+  const off = emptyShape()
+  for (const it of shape.items) addItem(rowKey(it.node) === row ? on : off, it.node, it.x)
+  return [on, off]
+}
 
-  // 3. Place cores, then seat siblings in the leftover gaps without moving cores.
-  ordered.forEach((block, i) => {
-    const coreWidth = (block.cores.length - 1) * nodeSep
-    const coreLeft = centres[i] - coreWidth / 2
-    block.cores.forEach((n, k) => {
-      n.x = coreLeft + k * nodeSep
-    })
+const byX = (a: TreeNode, b: TreeNode) => a.x - b.x || a.data.id.localeCompare(b.data.id)
+
+function sameBothParentNodes(a: TreeNode, b: TreeNode) {
+  return sameBothParents(parentIdsOf(a), parentIdsOf(b))
+}
+
+type LayoutCtx = {
+  nodeSep: number
+  ancestorSibs: Map<TreeNode, TreeNode[]>
+  placed: Set<TreeNode>
+}
+
+/**
+ * Lay out a person and everything above them as one rigid block: the person
+ * and their siblings on one row (siblings on `sibSide`), the father's
+ * subtree to the left and the mother's to the right, with the parent couple
+ * centred over their children. Spouses are always adjacent: the father is the
+ * rightmost card of his subtree's row and the mother the leftmost of hers, one
+ * card step apart. Wider families further up shift outward as whole blocks.
+ */
+function upShape(person: TreeNode, sibs: TreeNode[], sibSide: number, ctx: LayoutCtx, reserve = 0): Shape {
+  const { nodeSep } = ctx
+  const shape = emptyShape()
+  addItem(shape, person, 0)
+  ctx.placed.add(person)
+
+  // Full siblings sit nearest, half-siblings further out.
+  const full = sibs.filter((s) => sameBothParentNodes(s, person)).sort(byX)
+  const half = sibs.filter((s) => !sameBothParentNodes(s, person)).sort(byX)
+  const outward = sibSide < 0 ? [...full].reverse().concat([...half].reverse()) : [...full, ...half]
+  outward.forEach((s, i) => {
+    addItem(shape, s, sibSide * (reserve + nodeSep * (i + 1)))
+    ctx.placed.add(s)
   })
 
-  const leftOf: TreeNode[][] = ordered.map((block) => [...block.leftSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id)))
-  const rightOf: TreeNode[][] = ordered.map((block) => [...block.rightSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id)))
+  const parents = (person.parents ?? []).filter((p) => !isStub(p.data) && !ctx.placed.has(p)).sort(byX)
+  if (parents.length === 0) return shape
 
-  for (let i = 0; i < ordered.length; i++) {
-    const coreLeft = ordered[i].cores[0].x
-    const coreRight = ordered[i].cores[ordered[i].cores.length - 1].x
-    const prevRight = i > 0 ? ordered[i - 1].cores[ordered[i - 1].cores.length - 1].x : coreLeft - nodeSep * (leftOf[i].length + 2)
-    const nextLeft = i < ordered.length - 1 ? ordered[i + 1].cores[0].x : coreRight + nodeSep * (rightOf[i].length + 2)
-    let leftFit = slotsBetween(prevRight, coreLeft, nodeSep)
-    let rightFit = slotsBetween(coreRight, nextLeft, nodeSep)
+  // Centre the parents over the children they share with this person.
+  const kidXs = shape.items
+    .filter((it) => it.node === person || full.includes(it.node))
+    .map((it) => it.x)
+  const kidsCentre = (Math.min(...kidXs) + Math.max(...kidXs)) / 2
 
-    // Prefer keeping overflow siblings on their own couple rather than jumping a neighbour.
-    let lefts = leftOf[i]
-    let rights = rightOf[i]
-    if (lefts.length > leftFit) {
-      const overflow = lefts.slice(0, lefts.length - leftFit)
-      lefts = lefts.slice(lefts.length - leftFit)
-      rights = [...rights, ...overflow]
-    }
-    if (rights.length > rightFit) {
-      const overflow = rights.slice(rightFit)
-      rights = rights.slice(0, rightFit)
-      // Room on the left after the first overflow trim?
-      const extraLeft = leftFit - lefts.length
-      if (extraLeft > 0) {
-        const toLeft = overflow.slice(0, extraLeft)
-        const rest = overflow.slice(extraLeft)
-        lefts = [...toLeft, ...lefts]
-        // Rest has no adjacent gap: park them just outside the neighbour, still on this family's side of the row if possible.
-        if (rest.length) rights = [...rights, ...rest]
-      } else if (overflow.length) {
-        rights = [...rights, ...overflow]
-      }
-    }
-
-    // If a side is still over-full, place extras beyond the neighbouring core
-    // (further out), never through it.
-    if (lefts.length > leftFit) {
-      const extra = lefts.length - leftFit
-      const adjacent = lefts.slice(lefts.length - leftFit)
-      const beyond = lefts.slice(0, extra)
-      // Positions: adjacent just left of core; beyond left of previous core.
-      beyond.forEach((n, k) => {
-        n.x = prevRight - nodeSep * (beyond.length - k)
-      })
-      adjacent.forEach((n, k) => {
-        n.x = coreLeft - nodeSep * (adjacent.length - k)
-      })
-      lefts = [...beyond, ...adjacent]
-    } else {
-      lefts.forEach((n, k) => {
-        n.x = coreLeft - nodeSep * (lefts.length - k)
-      })
-    }
-    if (rights.length > rightFit) {
-      const adjacent = rights.slice(0, rightFit)
-      const beyond = rights.slice(rightFit)
-      adjacent.forEach((n, k) => {
-        n.x = coreRight + nodeSep * (k + 1)
-      })
-      beyond.forEach((n, k) => {
-        n.x = nextLeft + nodeSep * (k + 1)
-      })
-      rights = [...adjacent, ...beyond]
-    } else {
-      rights.forEach((n, k) => {
-        n.x = coreRight + nodeSep * (k + 1)
-      })
-    }
-
-    ordered[i].leftSibs = lefts
-    ordered[i].rightSibs = rights
+  if (parents.length >= 2) {
+    const [father, mother] = parents
+    const left = upShape(father, ctx.ancestorSibs.get(father) ?? [], -1, ctx)
+    const right = upShape(mother, ctx.ancestorSibs.get(mother) ?? [], 1, ctx)
+    // The couple is rigid: mother exactly one card step right of father.
+    // If the two families above would collide, those upper blocks move
+    // outward as whole units instead of prising the couple apart.
+    const coupleRow = rowKey(father)
+    const [leftRow, leftUp] = splitRow(left, coupleRow)
+    const [rightRow, rightUp] = splitRow(right, coupleRow)
+    const need = offsetToClear(leftUp, rightUp, () => nodeSep + FAMILY_GAP)
+    const extra = Number.isFinite(need) ? Math.max(0, need - nodeSep) : 0
+    const couple = emptyShape()
+    mergeInto(couple, leftRow, 0)
+    mergeInto(couple, rightRow, nodeSep)
+    mergeInto(couple, leftUp, -extra / 2)
+    mergeInto(couple, rightUp, nodeSep + extra / 2)
+    mergeInto(shape, couple, kidsCentre - nodeSep / 2)
+  } else {
+    const only = parents[0]
+    const above = upShape(only, ctx.ancestorSibs.get(only) ?? [], sibSide, ctx)
+    mergeInto(shape, above, kidsCentre)
   }
+  return shape
+}
+
+function spouseSideOf(node: TreeNode): number {
+  const first = node.spouses?.[0]
+  if (first && first.x !== node.x) return Math.sign(first.x - node.x)
+  return node.data.data?.gender === 'F' ? -1 : 1
 }
 
 /**
- * Re-pack every generation so each couple sits together, their siblings sit
- * beside them, children stay in a contiguous group, and parents centre above
- * their own children. This stops ancestor siblings being pushed through
- * unrelated families, which had stretched connector lines across the row.
+ * Lay out a person, their partners, and every descendant below as one rigid
+ * block. Children of each couple form a contiguous run, and the whole run is
+ * centred under the couple.
  */
-function parentsOnRow(node: TreeNode, parentRow: TreeNode[]): TreeNode[] {
-  const ids = new Set(parentIdsOf(node))
-  return parentRow.filter((n) => ids.has(n.data.id))
-}
+function downShape(person: TreeNode, ctx: LayoutCtx): Shape {
+  const { nodeSep } = ctx
+  const shape = emptyShape()
+  addItem(shape, person, 0)
+  ctx.placed.add(person)
+  const side = spouseSideOf(person)
+  const spouses = (person.spouses ?? []).filter((s) => !isStub(s.data))
+  const spouseX = new Map<string, number>()
+  // Alternate partners either side so each one is next to this person.
+  spouses.forEach((s, i) => {
+    const x = (i % 2 === 0 ? side : -side) * nodeSep * (Math.floor(i / 2) + 1)
+    addItem(shape, s, x)
+    spouseX.set(s.data.id, x)
+    ctx.placed.add(s)
+  })
 
-function arrangeFamilies(tree: ChartTree, nodeSep: number) {
-  const rows = new Map<number, TreeNode[]>()
-  for (const node of tree.data) {
-    if (isStub(node.data)) continue
-    const key = Math.round(node.y)
-    const row = rows.get(key) ?? []
-    row.push(node)
-    rows.set(key, row)
+  const kids = (person.children ?? []).filter((c) => !isStub(c.data) && !ctx.placed.has(c))
+  if (kids.length === 0) return shape
+
+  // Group children by their other parent, in the order partners sit on the row.
+  const groups = new Map<string, TreeNode[]>()
+  for (const kid of [...kids].sort(byX)) {
+    const other = parentIdsOf(kid).find((id) => id !== person.data.id && spouseX.has(id)) ?? ''
+    const list = groups.get(other) ?? []
+    list.push(kid)
+    groups.set(other, list)
   }
-  const ys = [...rows.keys()].sort((a, b) => a - b)
-  if (ys.length === 0) return
+  const groupMid = (other: string) => (spouseX.has(other) ? spouseX.get(other)! / 2 : 0)
+  const ordered = [...groups.entries()].sort((a, b) => groupMid(a[0]) - groupMid(b[0]))
 
-  const main = tree.data.find((d) => d.data.id === tree.main_id && !d.added && !d.sibling)
-  const mainY = main ? Math.round(main.y) : 0
-
-  const blocksOf = new Map<number, FamilyBlock[]>()
-  for (const y of ys) blocksOf.set(y, buildBlocks(rows.get(y)!))
-
-  const packKeeping = (y: number) => {
-    const blocks = blocksOf.get(y)
-    if (!blocks || blocks.length === 0) return
-    packBlocks(
-      blocks,
-      blocks.map((b) => coreCenter(b)),
-      nodeSep,
-    )
-  }
-
-  const packCentredOnChildren = (y: number, childY: number) => {
-    const blocks = blocksOf.get(y)
-    const childRow = rows.get(childY) ?? []
-    if (!blocks || blocks.length === 0) return
-    const desired = blocks.map((b) => {
-      const kids = bloodChildren(b.cores, childRow)
-      if (kids.length === 0) return coreCenter(b)
-      return kids.reduce((s, n) => s + n.x, 0) / kids.length
-    })
-    packBlocks(blocks, desired, nodeSep)
-  }
-
-  const packUnderParents = (y: number, parentY: number) => {
-    const blocks = blocksOf.get(y)
-    const parentRow = rows.get(parentY) ?? []
-    if (!blocks || blocks.length === 0) return
-    const desired = blocks.map((b) => {
-      const xs: number[] = []
-      for (const core of b.cores) {
-        const pars = parentsOnRow(core, parentRow)
-        if (pars.length === 0) continue
-        xs.push(pars.reduce((s, n) => s + n.x, 0) / pars.length)
+  const block = emptyShape()
+  const kidX = new Map<TreeNode, number>()
+  let prev: { shape: Shape; group: string; hasSpouse: boolean } | null = null
+  for (const [other, list] of ordered) {
+    for (const kid of list) {
+      const sub = downShape(kid, ctx)
+      const hasSpouse = (kid.spouses ?? []).length > 0
+      let dx = 0
+      if (prev) {
+        const kidRow = rowKey(kid)
+        const tight = prev.group === other && !prev.hasSpouse && !hasSpouse
+        dx = offsetToClear(block, sub, (row) => (row === kidRow && tight ? nodeSep : nodeSep + FAMILY_GAP))
+        if (!Number.isFinite(dx)) dx = 0
       }
-      if (xs.length === 0) return coreCenter(b)
-      return xs.reduce((s, x) => s + x, 0) / xs.length
-    })
-    packBlocks(blocks, desired, nodeSep)
+      mergeInto(block, sub, dx)
+      kidX.set(kid, dx)
+      prev = { shape: sub, group: other, hasSpouse }
+    }
   }
 
-  // Glue families on the focus row, then walk up and down so parents sit
-  // above their own children and descendants stay under their own parents.
-  // Ancestor rows must not be pulled under more distant ancestors — that
-  // was leaving a long bar from grandparents sitting far off to one side.
-  // A few passes settle overlaps that a single walk would push into a neighbour.
-  packKeeping(mainY)
-  for (let pass = 0; pass < 8; pass++) {
-    for (const y of ys.filter((y) => y < mainY).reverse()) {
-      const below = ys.find((other) => other > y)
-      if (below != null) packCentredOnChildren(y, below)
-      else packKeeping(y)
-    }
-    for (const y of ys.filter((y) => y >= mainY)) {
-      const above = [...ys].reverse().find((other) => other < y)
-      if (above != null) packUnderParents(y, above)
-    }
-    for (const y of ys) resolveRowOverlaps(rows.get(y) ?? [], nodeSep)
+  // Centre the children's run under the couple(s) they belong to.
+  const wantMids: number[] = []
+  const haveMids: number[] = []
+  for (const [other, list] of ordered) {
+    const xs = list.map((k) => kidX.get(k) ?? 0)
+    haveMids.push((Math.min(...xs) + Math.max(...xs)) / 2)
+    wantMids.push(groupMid(other))
   }
-  for (const y of ys) resolveRowOverlaps(rows.get(y) ?? [], nodeSep)
+  const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length
+  mergeInto(shape, block, mean(wantMids) - mean(haveMids))
+  return shape
 }
 
 /**
- * Last safety net: no two cards on the same row may sit closer than a card
- * width, so a sibling wing cannot overlap a neighbouring couple.
+ * Place every generation as nested family blocks so couples are never split,
+ * children stay together under their parents, and each generation keeps the
+ * left-to-right order of the one below.
  */
-function resolveRowOverlaps(nodes: TreeNode[], nodeSep: number) {
-  const minGap = Math.max(nodeSep, CARD_W)
-  const seen = new Set<string>()
-  const list: TreeNode[] = []
-  for (const n of [...nodes].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))) {
-    if (isStub(n.data) || seen.has(n.data.id)) continue
-    seen.add(n.data.id)
-    list.push(n)
+function layoutSubtrees(tree: ChartTree, nodeSep: number, ancestorSibs: Map<TreeNode, TreeNode[]>) {
+  const main = tree.data.find((d) => d.data.id === tree.main_id && !d.added && !d.sibling && !d.is_ancestry)
+  if (!main) return
+  const ctx: LayoutCtx = { nodeSep, ancestorSibs, placed: new Set() }
+
+  const down = downShape(main, ctx)
+  const mainSibs = tree.data.filter((d) => d.sibling && !d.is_ancestry && rowKey(d) === rowKey(main))
+  const sibSide = (main.spouses ?? []).length ? -spouseSideOf(main) : -1
+  // Partners on the siblings' side (a second marriage) keep their place by the focus person.
+  const partnersOnSibSide = Math.floor((main.spouses ?? []).length / 2)
+  const reserve = partnersOnSibSide ? partnersOnSibSide * nodeSep + FAMILY_GAP : 0
+  ctx.placed.delete(main)
+  const up = upShape(main, mainSibs, sibSide, ctx, reserve)
+
+  const all = emptyShape()
+  mergeInto(all, down, 0)
+  for (const it of up.items) if (it.node !== main) addItem(all, it.node, it.x)
+
+  for (const it of all.items) it.node.x = it.x
+
+  // Anything the walk did not reach goes to the far right of its row, clear of
+  // every block, rather than being pushed through a family.
+  const rest = tree.data.filter((d) => !isStub(d.data) && !ctx.placed.has(d))
+  for (const node of rest.sort(byX)) {
+    const c = all.contour.get(rowKey(node))
+    const x = c ? c[1] + nodeSep + FAMILY_GAP : node.x
+    addItem(all, node, x)
+    node.x = x
   }
-  for (let iter = 0; iter < 80; iter++) {
-    list.sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
-    let moved = false
-    for (let i = 0; i < list.length - 1; i++) {
-      const need = minGap - (list[i + 1].x - list[i].x)
-      if (need > 0.5) {
-        list[i].x -= need / 2
-        list[i + 1].x += need / 2
-        moved = true
-      }
+
+  // Keep the library's link anchors in step with the new positions.
+  for (const d of tree.data) {
+    const n = d as TreeNode & { sx?: number; sy?: number; psx?: number; psy?: number }
+    if (n.added && n.spouse) {
+      n.sx = (n.x + n.spouse.x) / 2
+      n.sy = n.y
+    } else if (n.sx !== undefined) {
+      n.sx = n.x
+      n.sy = n.y
     }
-    if (!moved) break
+  }
+  for (const d of tree.data) {
+    const n = d as TreeNode & { psx?: number; psy?: number; children?: TreeNode[] }
+    for (const child of n.children ?? []) {
+      const c = child as TreeNode & { psx?: number; psy?: number }
+      const other = (n.spouses ?? []).find((s) => parentIdsOf(child).includes(s.data.id)) as
+        | (TreeNode & { sx?: number })
+        | undefined
+      c.psx = other?.sx ?? n.x
+      c.psy = n.y
+    }
   }
 }
 
@@ -532,10 +439,10 @@ export function patchTreeBeforeRender(chart: f3.Chart) {
   const tree = store.getTree()
   if (!tree?.data) return
   const nodeSep = store.state?.node_separation ?? 250
-  const levelSep = store.state?.level_separation ?? 170
+  const levelSep = store.state?.level_separation ?? LEVEL_SEP
   keepFullSiblingsOfMain(tree, nodeSep)
-  addAncestorSiblings(tree, nodeSep)
-  arrangeFamilies(tree, nodeSep)
+  const ancestorSibs = addAncestorSiblings(tree)
+  layoutSubtrees(tree, nodeSep, ancestorSibs)
   recomputeDim(tree, nodeSep, levelSep)
 }
 
@@ -616,14 +523,14 @@ export function watchZoomForCompact(familyEl: HTMLElement, chart: f3.Chart) {
 export const CARD_W = 228
 export const CARD_H = 90
 
-type LinkNode = {
+export type LinkNode = {
   data: { id: string }
   x: number
   y: number
   tid?: string
 }
 
-type LinkDatum = {
+export type LinkDatum = {
   source: LinkNode | LinkNode[]
   target: LinkNode | LinkNode[]
   spouse?: boolean
@@ -695,108 +602,175 @@ type CoupleGroup = {
   links: { link: LinkDatum; child: LinkNode }[]
 }
 
-/**
- * Redraw family-chart links so each couple has its own connector, bars on
- * the same generation do not merge into one line, and d3.curveBasis cannot
- * hook under a neighbouring card.
- */
-export function rerouteFamilyLinks(svg: SVGElement | null) {
-  if (!svg) return
-  const sel = d3.select(svg).selectAll<SVGPathElement, LinkDatum>('path.link')
-  sel.interrupt('path')
-  sel.interrupt()
-  // The library fades links in on the same transition we interrupt, so they
-  // would otherwise stay at opacity 0.
-  sel.style('opacity', '1')
+/** Clearance between a sibling bar and the card edges above and below it. */
+export const BUS_CARD_CLEARANCE = 14
+/** Preferred and minimum spacing between parallel sibling bars in one gap. */
+export const BUS_LANE_STEP = 18
+export const BUS_LANE_MIN = 12
+/** Bars closer than this horizontally are treated as touching, so they get separate lanes. */
+export const BUS_NEAR_X = 40
 
+
+function permutations(n: number): number[][] {
+  const out: number[][] = []
+  const walk = (prefix: number[], rest: number[]) => {
+    if (rest.length === 0) out.push(prefix)
+    rest.forEach((v, i) => walk([...prefix, v], [...rest.slice(0, i), ...rest.slice(i + 1)]))
+  }
+  walk([], [...Array(n).keys()])
+  return out
+}
+
+/** Count stems of one family that would cross another family's bar in the same gap. */
+function crossingsAmong(list: CoupleGroup[], busY: Map<string, number>): number {
+  let count = 0
+  for (const a of list) {
+    const ay = busY.get(a.key)!
+    const childEdge = a.childY - a.toward * (CARD_H / 2)
+    const parentEnd = a.parents.length >= 2 ? a.parentY : a.parentY + a.toward * (CARD_H / 2)
+    const stems = [
+      ...a.links.map(({ child }) => ({ x: child.x, y0: Math.min(ay, childEdge), y1: Math.max(ay, childEdge) })),
+      { x: a.midX, y0: Math.min(ay, parentEnd), y1: Math.max(ay, parentEnd) },
+    ]
+    for (const b of list) {
+      if (b === a) continue
+      const by = busY.get(b.key)!
+      for (const st of stems) {
+        if (st.x > b.x0 + 0.5 && st.x < b.x1 - 0.5 && by > st.y0 + 0.5 && by < st.y1 - 0.5) count++
+      }
+    }
+  }
+  return count
+}
+
+export type BusSegment = { key: string; y: number; x0: number; x1: number; gapTop: number; gapBottom: number }
+export type StemSegment = { key: string; x: number; y0: number; y1: number }
+export type LinkPlan = {
+  paths: Map<LinkDatum, string>
+  buses: BusSegment[]
+  stems: StemSegment[]
+}
+
+/**
+ * Work out every connector: one sibling bar per couple, each in its own lane
+ * when bars in the same gap would otherwise sit on or near one another, a
+ * stem from the bar's midpoint up to the middle of the marriage line, and a
+ * flat marriage line at card mid-height.
+ */
+export function planFamilyLinks(all: LinkDatum[]): LinkPlan {
   const groups = new Map<string, CoupleGroup>()
   const spouseLinks: { link: LinkDatum; a: LinkNode; b: LinkNode }[] = []
 
-  sel.each(function (link) {
-    if (!link) return
+  for (const link of all) {
+    if (!link) continue
     if (link.spouse) {
       const [a, b] = [...asNodes(link.source), ...asNodes(link.target)]
       if (a && b) spouseLinks.push({ link, a, b })
-      return
+      continue
     }
     const parents = uniqueParents(link)
     const child = childNode(link)
-    if (!child || parents.length === 0) return
+    if (!child || parents.length === 0) continue
     const key = coupleKey(link)
     let group = groups.get(key)
     if (!group) {
       const parentY = parents.reduce((s, p) => s + p.y, 0) / parents.length
-      const midX =
-        parents.length === 1 ? parents[0].x : parents.reduce((s, p) => s + p.x, 0) / parents.length
+      const midX = parents.reduce((s, p) => s + p.x, 0) / parents.length
       const toward = Math.sign(child.y - parentY) || 1
-      group = {
-        key,
-        parents,
-        parentY,
-        childY: child.y,
-        midX,
-        x0: midX,
-        x1: midX,
-        toward,
-        links: [],
-      }
+      group = { key, parents, parentY, childY: child.y, midX, x0: midX, x1: midX, toward, links: [] }
       groups.set(key, group)
     }
     group.links.push({ link, child })
     group.childY = child.y
     group.x0 = Math.min(group.x0, child.x, group.midX)
     group.x1 = Math.max(group.x1, child.x, group.midX)
-  })
+  }
 
-  // Bottom edge of the parent cards: the sibling bar lives in the gap below this,
-  // while the drop stem itself meets a couple's marriage line at mid-height.
+  // Edge of the parent cards facing the children.
   const parentEdge = (parentY: number, toward: number) => parentY + toward * (CARD_H / 2)
 
-  // Assign a mid-line lane to each couple so overlapping bars do not share a y.
+  // Interval-colour the bars in each gap so overlapping or nearby bars never share a y.
   const laneOf = new Map<string, number>()
-  const LANE = 11
-  const packed = [...groups.values()].sort((a, b) => a.x0 - b.x0 || a.midX - b.midX)
+  const lanesIn = new Map<string, number>()
+  const gapKey = (g: CoupleGroup) => `${Math.round(Math.min(g.parentY, g.childY))}:${Math.round(Math.max(g.parentY, g.childY))}`
   const buckets = new Map<string, CoupleGroup[]>()
-  for (const group of packed) {
-    const gap = `${Math.round(group.parentY)}:${Math.round(group.childY)}`
-    const list = buckets.get(gap) ?? []
+  for (const group of groups.values()) {
+    const k = gapKey(group)
+    const list = buckets.get(k) ?? []
     list.push(group)
-    buckets.set(gap, list)
+    buckets.set(k, list)
   }
-  for (const list of buckets.values()) {
-    const lanes: { x1: number }[] = []
-    for (const group of list) {
-      let lane = 0
-      while (lanes[lane] && group.x0 < lanes[lane].x1 + 16) lane += 1
-      lanes[lane] = { x1: group.x1 }
-      laneOf.set(group.key, lane)
-    }
-  }
-
-  const midYOf = (group: CoupleGroup) => {
+  const gapBounds = (group: CoupleGroup) => {
     const top = parentEdge(group.parentY, group.toward)
     const bottom = group.childY - group.toward * (CARD_H / 2)
-    const gap = bottom - top
-    // Place the first lane near the middle of the gap, then step toward the children.
-    const base = top + gap * 0.45
-    const lane = laneOf.get(group.key) ?? 0
-    const midY = base + group.toward * lane * LANE
-    // Keep the bar inside the gap so it does not run through a card.
-    if (group.toward > 0) return Math.max(top + 10, Math.min(bottom - 8, midY))
-    return Math.min(top - 10, Math.max(bottom + 8, midY))
+    return { lo: Math.min(top, bottom) + BUS_CARD_CLEARANCE, hi: Math.max(top, bottom) - BUS_CARD_CLEARANCE }
+  }
+  const laneY = (group: CoupleGroup, slot: number, n: number) => {
+    const { lo, hi } = gapBounds(group)
+    const step = n > 1 ? Math.min(BUS_LANE_STEP, (hi - lo) / (n - 1)) : 0
+    // Centre the lane set in the gap; slot 0 is nearest the parents.
+    const offset = (slot - (n - 1) / 2) * step
+    const y = (lo + hi) / 2 + (group.toward > 0 ? offset : -offset)
+    return Math.max(lo, Math.min(hi, y))
+  }
+  const slotOf = new Map<string, number>()
+
+  for (const [k, list] of buckets) {
+    list.sort((a, b) => a.x0 - b.x0 || a.x1 - b.x1)
+    const laneEnds: number[] = []
+    for (const group of list) {
+      let lane = 0
+      while (laneEnds[lane] !== undefined && group.x0 < laneEnds[lane] + BUS_NEAR_X) lane += 1
+      laneEnds[lane] = group.x1
+      laneOf.set(group.key, lane)
+    }
+    const n = Math.max(1, laneEnds.length)
+    lanesIn.set(k, n)
+    // Order the lanes top to bottom so the fewest stems cross another bar.
+    let best = [...Array(n).keys()]
+    if (n > 1 && n <= 6) {
+      let bestScore = Infinity
+      for (const perm of permutations(n)) {
+        const ys = new Map(list.map((g) => [g.key, laneY(g, perm[laneOf.get(g.key) ?? 0], n)]))
+        const score = crossingsAmong(list, ys)
+        if (score < bestScore) {
+          bestScore = score
+          best = perm
+        }
+      }
+    }
+    for (const group of list) slotOf.set(group.key, best[laneOf.get(group.key) ?? 0])
   }
 
-  const pathFor = new Map<LinkDatum, string>()
+  const busYOf = (group: CoupleGroup) =>
+    laneY(group, slotOf.get(group.key) ?? 0, lanesIn.get(gapKey(group)) ?? 1)
+
+  const paths = new Map<LinkDatum, string>()
+  const buses: BusSegment[] = []
+  const stems: StemSegment[] = []
 
   for (const group of groups.values()) {
-    const midY = midYOf(group)
-    // Meet a couple's marriage bar at its midpoint, forming a continuous T.
-    // A single parent has no marriage bar; the stem is tucked under the card
-    // and emerges flush with the lower (or upper) edge.
+    const busY = busYOf(group)
+    // A couple's stem meets the marriage line at its midpoint, forming a
+    // continuous T. A single parent's stem tucks under the card edge.
     const joinY = group.parents.length >= 2 ? group.parentY : parentEdge(group.parentY, group.toward)
     for (const { link, child } of group.links) {
-      pathFor.set(link, elbowPath(child.x, child.y, midY, group.midX, joinY))
+      paths.set(link, elbowPath(child.x, child.y, busY, group.midX, joinY))
+      const childEdge = child.y - group.toward * (CARD_H / 2)
+      stems.push({ key: group.key, x: child.x, y0: Math.min(childEdge, busY), y1: Math.max(childEdge, busY) })
     }
+    const parentStemEnd = group.parents.length >= 2 ? group.parentY : parentEdge(group.parentY, group.toward)
+    stems.push({ key: group.key, x: group.midX, y0: Math.min(busY, parentStemEnd), y1: Math.max(busY, parentStemEnd) })
+    const top = parentEdge(group.parentY, group.toward)
+    const bottom = group.childY - group.toward * (CARD_H / 2)
+    buses.push({
+      key: group.key,
+      y: busY,
+      x0: group.x0,
+      x1: group.x1,
+      gapTop: Math.min(top, bottom),
+      gapBottom: Math.max(top, bottom),
+    })
   }
 
   for (const { link, a, b } of spouseLinks) {
@@ -808,11 +782,40 @@ export function rerouteFamilyLinks(svg: SVGElement | null) {
     const overlap = 3
     const x1 = left + CARD_W / 2 - overlap
     const x2 = right - CARD_W / 2 + overlap
-    if (x2 > x1) pathFor.set(link, `M${x1},${y}L${x2},${y}`)
+    if (x2 > x1) paths.set(link, `M${x1},${y}L${x2},${y}`)
   }
 
+  return { paths, buses, stems }
+}
+
+/**
+ * Redraw family-chart links so each couple has its own connector, bars on
+ * the same generation do not merge into one line, and d3.curveBasis cannot
+ * hook under a neighbouring card.
+ */
+export function rerouteFamilyLinks(svg: SVGElement | null, tree?: { data: unknown[] } | null) {
+  if (!svg) return
+  let sel = d3.select(svg).selectAll<SVGPathElement, LinkDatum>('path.link')
+  // Links leaving the chart (from the previous focus person) would normally
+  // be removed when their exit transition ends. We interrupt transitions
+  // below, so remove them now, or stale lines pile up over the new tree.
+  if (tree?.data) {
+    const live = new Set<unknown>(tree.data)
+    sel
+      .filter((link) => !link || ![...asNodes(link.source), ...asNodes(link.target)].every((n) => live.has(n)))
+      .interrupt('op')
+      .interrupt('path')
+      .remove()
+    sel = d3.select(svg).selectAll<SVGPathElement, LinkDatum>('path.link')
+  }
+  sel.interrupt('path')
+  sel.interrupt()
+  // The library fades links in on the same transition we interrupt, so they
+  // would otherwise stay at opacity 0.
+  sel.style('opacity', '1')
+  const plan = planFamilyLinks(sel.data())
   sel.attr('d', function (link) {
-    const drawn = pathFor.get(link)
+    const drawn = plan.paths.get(link)
     if (drawn) return drawn
     // Leave any unrecognised link as the library drew it.
     return d3.select(this).attr('d') ?? ''
