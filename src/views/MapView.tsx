@@ -58,6 +58,92 @@ interface ArcDatum {
 
 const clamp01 = (n: number) => (n < 0 ? 0 : n > 1 ? 1 : n)
 
+/** Gentle bow height for a move, kept low so long hops do not loop off the map. */
+function arcHeight(from: LngLat, to: LngLat, life: boolean): number {
+  const midLat = ((from[1] + to[1]) / 2) * (Math.PI / 180)
+  const dlon = (from[0] - to[0]) * Math.cos(midLat)
+  const deg = Math.hypot(dlon, from[1] - to[1])
+  const base = life ? 0.24 : 0.18
+  if (deg < 0.4) return 0.08
+  if (deg < 1.2) return base * 0.7
+  return base
+}
+
+function pinCaption(label: string, approximate: boolean): string | null {
+  if (!label) return null
+  if (/unknown/i.test(label)) return label
+  if (approximate && /^(Germany|France|Belgium|Netherlands|Ireland|Scotland|Wales|England|Poland|Italy|Spain|Austria|Switzerland)$/i.test(label)) {
+    return `${label} (town unknown)`
+  }
+  return null
+}
+
+function buildArcData(
+  map: MapModel,
+  lineOn: (line: string) => boolean,
+  year: number,
+  atEnd: boolean,
+  reduced: boolean,
+  focusId: string | undefined,
+): ArcDatum[] {
+  const out: ArcDatum[] = []
+  for (const a of map.arcs) {
+    if (!lineOn(a.line)) continue
+    const from = map.places.get(a.fromPlaceId)
+    const to = map.places.get(a.toPlaceId)
+    if (!from || !to) continue
+    let p: number
+    if (a.year == null) p = atEnd ? 1 : 0
+    else if (reduced) p = year >= a.year ? 1 : 0
+    else {
+      const start =
+        a.fromYear != null && a.fromYear < a.year ? Math.max(a.fromYear, a.year - GROW_YEARS) : a.year - GROW_YEARS
+      p = clamp01((year - start) / (a.year - start))
+    }
+    if (p <= 0) continue
+    const ease = 1 - Math.pow(1 - p, 3)
+    const src: LngLat = [from.lon, from.lat]
+    const dst: LngLat = [to.lon, to.lat]
+    const tip: LngLat = ease < 1 ? [src[0] + (dst[0] - src[0]) * ease, src[1] + (dst[1] - src[1]) * ease] : dst
+    const age = a.year == null ? Infinity : year - a.year
+    const fresh = reduced || age < 0 ? 0 : Math.max(0, 1 - age / FRESH_YEARS)
+    const focus = a.personId === focusId || a.fromPersonId === focusId
+    const life = a.kind === 'life'
+    const soft = from.approximate || to.approximate ? 0.7 : 1
+    out.push({
+      id: a.id,
+      from: src,
+      to: tip,
+      rgb: lineRgb(a.line),
+      alpha: (life ? 0.85 : 0.62) * soft,
+      width: (life ? 2 : 1.3) + fresh * 1.1 + (focus ? 1.2 : 0),
+      height: arcHeight(src, dst, life),
+      tilt: life ? 18 : 12,
+    })
+  }
+  return out
+}
+
+function arcLayer(data: ArcDatum[]) {
+  return new ArcLayer<ArcDatum>({
+    id: 'family-moves',
+    data,
+    getSourcePosition: (d) => d.from,
+    getTargetPosition: (d) => d.to,
+    // Faint at the origin, full ink at the destination: direction without arrowheads.
+    getSourceColor: (d) => [d.rgb[0], d.rgb[1], d.rgb[2], Math.round(d.alpha * 255 * 0.28)],
+    getTargetColor: (d) => [d.rgb[0], d.rgb[1], d.rgb[2], Math.round(d.alpha * 255)],
+    getWidth: (d) => d.width,
+    widthUnits: 'pixels',
+    getHeight: (d) => d.height,
+    getTilt: (d) => d.tilt,
+    greatCircle: false,
+    numSegments: 64,
+    pickable: false,
+  })
+}
+
+
 function useReducedMotion(): boolean {
   const query = '(prefers-reduced-motion: reduce)'
   const [reduced, setReduced] = useState(() => typeof matchMedia === 'function' && matchMedia(query).matches)
@@ -118,6 +204,12 @@ function AtlasMap({
   const barRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const overlayRef = useRef<MapboxOverlay | null>(null)
+  const arcInputRef = useRef<{
+    map: MapModel
+    lineOn: (line: string) => boolean
+    reduced: boolean
+    focusId: string
+  }>({ map, lineOn: () => true, reduced, focusId })
   const markersRef = useRef(new Map<string, { marker: Marker; el: HTMLDivElement }>())
 
   const [ready, setReady] = useState(false)
@@ -132,10 +224,17 @@ function AtlasMap({
   // ---------- Time ----------
   const [year, setYearState] = useState(map.yearEnd)
   const yearRef = useRef(map.yearEnd)
-  const setYear = useCallback((y: number) => {
+  const yearLabelRef = useRef<HTMLOutputElement>(null)
+  const sliderRef = useRef<HTMLInputElement>(null)
+  const paintYear = useCallback((y: number) => {
     yearRef.current = y
-    setYearState(y)
+    if (yearLabelRef.current) yearLabelRef.current.textContent = String(Math.floor(y))
+    if (sliderRef.current) sliderRef.current.value = String(Math.round(y))
   }, [])
+  const setYear = useCallback((y: number) => {
+    paintYear(y)
+    setYearState(y)
+  }, [paintYear])
   const [playing, setPlaying] = useState(false)
   const yInt = Math.floor(year)
   const atEnd = year >= map.yearEnd
@@ -155,9 +254,15 @@ function AtlasMap({
     let raf = 0
     let last = performance.now()
     const tick = (now: number) => {
+      const prevInt = Math.floor(yearRef.current)
       const next = Math.min(end, yearRef.current + ((now - last) / 1000) * YEARS_PER_SECOND)
       last = now
-      setYear(next)
+      paintYear(next)
+      const input = arcInputRef.current
+      overlayRef.current?.setProps({
+        layers: [arcLayer(buildArcData(input.map, input.lineOn, next, next >= end, input.reduced, input.focusId))],
+      })
+      if (Math.floor(next) !== prevInt || next >= end) setYearState(next)
       if (next >= end) {
         setPlaying(false)
         return
@@ -166,7 +271,7 @@ function AtlasMap({
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [playing, reduced, map.yearEnd, setYear])
+  }, [playing, reduced, map.yearEnd, paintYear])
 
   const togglePlay = () => {
     if (playing) {
@@ -186,6 +291,7 @@ function AtlasMap({
   )
   const [active, setActive] = useState<Set<string>>(() => new Set(map.lines.map((l) => l.id)))
   const lineOn = useCallback((line: string) => !knownLines.has(line) || active.has(line), [knownLines, active])
+  arcInputRef.current = { map, lineOn, reduced, focusId }
   const toggleLine = (id: string) =>
     setActive((s) => {
       const next = new Set(s)
@@ -442,66 +548,17 @@ function AtlasMap({
   }, [pop])
 
   // ---------- Arcs ----------
-  const arcData = useMemo(() => {
-    const out: ArcDatum[] = []
-    for (const a of map.arcs) {
-      if (!lineOn(a.line)) continue
-      const from = map.places.get(a.fromPlaceId)
-      const to = map.places.get(a.toPlaceId)
-      if (!from || !to) continue
-      let p: number
-      if (a.year == null) p = atEnd ? 1 : 0
-      else if (reduced) p = year >= a.year ? 1 : 0
-      else {
-        const start =
-          a.fromYear != null && a.fromYear < a.year ? Math.max(a.fromYear, a.year - GROW_YEARS) : a.year - GROW_YEARS
-        p = clamp01((year - start) / (a.year - start))
-      }
-      if (p <= 0) continue
-      const ease = 1 - Math.pow(1 - p, 3)
-      const src: LngLat = [from.lon, from.lat]
-      const dst: LngLat = [to.lon, to.lat]
-      const tip: LngLat = ease < 1 ? [src[0] + (dst[0] - src[0]) * ease, src[1] + (dst[1] - src[1]) * ease] : dst
-      const age = a.year == null ? Infinity : year - a.year
-      const fresh = reduced || age < 0 ? 0 : Math.max(0, 1 - age / FRESH_YEARS)
-      const focus = a.personId === focusId || a.fromPersonId === focusId
-      const life = a.kind === 'life'
-      const soft = from.approximate || to.approximate ? 0.7 : 1
-      out.push({
-        id: a.id,
-        from: src,
-        to: tip,
-        rgb: lineRgb(a.line),
-        alpha: (life ? 0.85 : 0.62) * soft,
-        width: (life ? 2 : 1.3) + fresh * 1.1 + (focus ? 1.2 : 0),
-        height: life ? 0.55 : 0.42,
-        tilt: life ? 70 : 62,
-      })
-    }
-    return out
-  }, [map, lineOn, year, atEnd, reduced, focusId])
+  const arcData = useMemo(
+    () => buildArcData(map, lineOn, year, atEnd, reduced, focusId),
+    [map, lineOn, year, atEnd, reduced, focusId],
+  )
 
   useEffect(() => {
     const overlay = overlayRef.current
     if (!overlay || !ready) return
     overlay.setProps({
       layers: [
-        new ArcLayer<ArcDatum>({
-          id: 'family-moves',
-          data: arcData,
-          getSourcePosition: (d) => d.from,
-          getTargetPosition: (d) => d.to,
-          // Faint at the origin, full ink at the destination: direction without arrowheads.
-          getSourceColor: (d) => [d.rgb[0], d.rgb[1], d.rgb[2], Math.round(d.alpha * 255 * 0.28)],
-          getTargetColor: (d) => [d.rgb[0], d.rgb[1], d.rgb[2], Math.round(d.alpha * 255)],
-          getWidth: (d) => d.width,
-          widthUnits: 'pixels',
-          getHeight: (d) => d.height,
-          getTilt: (d) => d.tilt,
-          greatCircle: false,
-          numSegments: 64,
-          pickable: false,
-        }),
+        arcLayer(arcData),
       ],
     })
   }, [arcData, ready])
@@ -625,17 +682,18 @@ function AtlasMap({
               </svg>
             )}
           </button>
-          <output className="mapbar__year" htmlFor="map-year" aria-hidden="true">
+          <output ref={yearLabelRef} className="mapbar__year" htmlFor="map-year" aria-hidden="true">
             {yInt}
           </output>
           <div className="mapbar__slider">
             <input
+              ref={sliderRef}
               id="map-year"
               type="range"
               min={map.yearStart}
               max={map.yearEnd}
               step={1}
-              value={Math.round(year)}
+              defaultValue={Math.round(year)}
               aria-label="Year"
               aria-valuetext={atEnd ? `${map.yearEnd}, all records shown` : String(yInt)}
               onChange={(e) => {
@@ -753,12 +811,14 @@ function Pin({
     : cluster
       ? `${n} people at ${item.placeIds.length} places around ${s.label}. Show list.`
       : `${s.label}: ${n} people. Show list.`
+  const caption = pinCaption(s.label, s.approximate)
   const cls = [
     'mappin',
     cluster ? 'mappin--cluster' : '',
     s.approximate ? 'mappin--approx' : '',
     s.hasFocus ? 'mappin--focus' : '',
     open ? 'mappin--open' : '',
+    caption ? 'mappin--captioned' : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -787,6 +847,7 @@ function Pin({
           ))}
         </span>
       ) : null}
+      {caption ? <span className="mappin__caption">{caption}</span> : null}
     </button>
   )
 }

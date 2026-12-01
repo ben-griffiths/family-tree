@@ -243,43 +243,34 @@ function buildBlocks(row: TreeNode[]): FamilyBlock[] {
   return blocks
 }
 
-function placeBlock(block: FamilyBlock, coreCentre: number, nodeSep: number) {
-  const leftSibs = [...block.leftSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
-  const rightSibs = [...block.rightSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
-  block.leftSibs = leftSibs
-  block.rightSibs = rightSibs
+function coreExtent(block: FamilyBlock, coreCentre: number, nodeSep: number) {
   const coreWidth = (block.cores.length - 1) * nodeSep
-  const coreLeft = coreCentre - coreWidth / 2
-  block.cores.forEach((n, i) => {
-    n.x = coreLeft + i * nodeSep
-  })
-  for (let i = 0; i < leftSibs.length; i++) {
-    leftSibs[i].x = coreLeft - nodeSep * (leftSibs.length - i)
-  }
-  for (let i = 0; i < rightSibs.length; i++) {
-    rightSibs[i].x = coreLeft + coreWidth + nodeSep * (i + 1)
-  }
+  return { left: coreCentre - coreWidth / 2, right: coreCentre + coreWidth / 2 }
 }
 
-function blockExtent(block: FamilyBlock, coreCentre: number, nodeSep: number) {
-  const coreWidth = (block.cores.length - 1) * nodeSep
-  const left = coreCentre - coreWidth / 2 - block.leftSibs.length * nodeSep
-  const right = coreCentre + coreWidth / 2 + block.rightSibs.length * nodeSep
-  return { left, right, coreCentre }
+function slotsBetween(leftCoreRight: number, rightCoreLeft: number, nodeSep: number) {
+  return Math.max(0, Math.round((rightCoreLeft - leftCoreRight) / nodeSep) - 1)
 }
 
+/**
+ * Pack couples above their children first (cores only). A large sibling wing
+ * must not shove another parent couple across the row. Siblings then fill the
+ * gaps beside their own couple, overflowing to the couple's other side if the
+ * near-side gap is too tight.
+ */
 function packBlocks(blocks: FamilyBlock[], desired: number[], nodeSep: number) {
   if (blocks.length === 0) return
   const order = blocks.map((_, i) => i).sort((a, b) => desired[a] - desired[b] || coreCenter(blocks[a]) - coreCenter(blocks[b]))
   const ordered = order.map((i) => blocks[i])
-  let centres = order.map((i) => desired[i])
+  const want = order.map((i) => desired[i])
+  let centres = want.slice()
 
-  // Nudge overlapping families apart so siblings cannot leapfrog another couple.
+  // 1. Separate overlapping cores only, so a wide sibling group cannot evict a neighbour.
   for (let iter = 0; iter < 48; iter++) {
     let moved = false
     for (let i = 0; i < ordered.length - 1; i++) {
-      const a = blockExtent(ordered[i], centres[i], nodeSep)
-      const b = blockExtent(ordered[i + 1], centres[i + 1], nodeSep)
+      const a = coreExtent(ordered[i], centres[i], nodeSep)
+      const b = coreExtent(ordered[i + 1], centres[i + 1], nodeSep)
       const need = nodeSep - (b.left - a.right)
       if (need > 0.5) {
         centres[i] -= need / 2
@@ -290,7 +281,113 @@ function packBlocks(blocks: FamilyBlock[], desired: number[], nodeSep: number) {
     if (!moved) break
   }
 
-  ordered.forEach((block, i) => placeBlock(block, centres[i], nodeSep))
+  // 2. Pull each core back toward its children as far as neighbours allow.
+  for (let iter = 0; iter < 24; iter++) {
+    let moved = false
+    for (let i = 0; i < ordered.length; i++) {
+      const delta = want[i] - centres[i]
+      if (Math.abs(delta) < 0.5) continue
+      let next = want[i]
+      if (i > 0) {
+        const left = coreExtent(ordered[i - 1], centres[i - 1], nodeSep)
+        const minCentre = left.right + nodeSep + ((ordered[i].cores.length - 1) * nodeSep) / 2
+        if (next < minCentre) next = minCentre
+      }
+      if (i < ordered.length - 1) {
+        const right = coreExtent(ordered[i + 1], centres[i + 1], nodeSep)
+        const maxCentre = right.left - nodeSep - ((ordered[i].cores.length - 1) * nodeSep) / 2
+        if (next > maxCentre) next = maxCentre
+      }
+      if (Math.abs(next - centres[i]) > 0.5) {
+        centres[i] = next
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
+
+  // 3. Place cores, then seat siblings in the leftover gaps without moving cores.
+  ordered.forEach((block, i) => {
+    const coreWidth = (block.cores.length - 1) * nodeSep
+    const coreLeft = centres[i] - coreWidth / 2
+    block.cores.forEach((n, k) => {
+      n.x = coreLeft + k * nodeSep
+    })
+  })
+
+  const leftOf: TreeNode[][] = ordered.map((block) => [...block.leftSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id)))
+  const rightOf: TreeNode[][] = ordered.map((block) => [...block.rightSibs].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id)))
+
+  for (let i = 0; i < ordered.length; i++) {
+    const coreLeft = ordered[i].cores[0].x
+    const coreRight = ordered[i].cores[ordered[i].cores.length - 1].x
+    const prevRight = i > 0 ? ordered[i - 1].cores[ordered[i - 1].cores.length - 1].x : coreLeft - nodeSep * (leftOf[i].length + 2)
+    const nextLeft = i < ordered.length - 1 ? ordered[i + 1].cores[0].x : coreRight + nodeSep * (rightOf[i].length + 2)
+    let leftFit = slotsBetween(prevRight, coreLeft, nodeSep)
+    let rightFit = slotsBetween(coreRight, nextLeft, nodeSep)
+
+    // Prefer keeping overflow siblings on their own couple rather than jumping a neighbour.
+    let lefts = leftOf[i]
+    let rights = rightOf[i]
+    if (lefts.length > leftFit) {
+      const overflow = lefts.slice(0, lefts.length - leftFit)
+      lefts = lefts.slice(lefts.length - leftFit)
+      rights = [...rights, ...overflow]
+    }
+    if (rights.length > rightFit) {
+      const overflow = rights.slice(rightFit)
+      rights = rights.slice(0, rightFit)
+      // Room on the left after the first overflow trim?
+      const extraLeft = leftFit - lefts.length
+      if (extraLeft > 0) {
+        const toLeft = overflow.slice(0, extraLeft)
+        const rest = overflow.slice(extraLeft)
+        lefts = [...toLeft, ...lefts]
+        // Rest has no adjacent gap: park them just outside the neighbour, still on this family's side of the row if possible.
+        if (rest.length) rights = [...rights, ...rest]
+      } else if (overflow.length) {
+        rights = [...rights, ...overflow]
+      }
+    }
+
+    // If a side is still over-full, place extras beyond the neighbouring core
+    // (further out), never through it.
+    if (lefts.length > leftFit) {
+      const extra = lefts.length - leftFit
+      const adjacent = lefts.slice(lefts.length - leftFit)
+      const beyond = lefts.slice(0, extra)
+      // Positions: adjacent just left of core; beyond left of previous core.
+      beyond.forEach((n, k) => {
+        n.x = prevRight - nodeSep * (beyond.length - k)
+      })
+      adjacent.forEach((n, k) => {
+        n.x = coreLeft - nodeSep * (adjacent.length - k)
+      })
+      lefts = [...beyond, ...adjacent]
+    } else {
+      lefts.forEach((n, k) => {
+        n.x = coreLeft - nodeSep * (lefts.length - k)
+      })
+    }
+    if (rights.length > rightFit) {
+      const adjacent = rights.slice(0, rightFit)
+      const beyond = rights.slice(rightFit)
+      adjacent.forEach((n, k) => {
+        n.x = coreRight + nodeSep * (k + 1)
+      })
+      beyond.forEach((n, k) => {
+        n.x = nextLeft + nodeSep * (k + 1)
+      })
+      rights = [...adjacent, ...beyond]
+    } else {
+      rights.forEach((n, k) => {
+        n.x = coreRight + nodeSep * (k + 1)
+      })
+    }
+
+    ordered[i].leftSibs = lefts
+    ordered[i].rightSibs = rights
+  }
 }
 
 /**
@@ -362,7 +459,9 @@ function arrangeFamilies(tree: ChartTree, nodeSep: number) {
   }
 
   // Glue families on the focus row, then walk up and down so parents sit
-  // above their own children and children stay under their own parents.
+  // above their own children and descendants stay under their own parents.
+  // Ancestor rows must not be pulled under more distant ancestors — that
+  // was leaving a long bar from grandparents sitting far off to one side.
   // A few passes settle overlaps that a single walk would push into a neighbour.
   packKeeping(mainY)
   for (let pass = 0; pass < 8; pass++) {
@@ -371,8 +470,7 @@ function arrangeFamilies(tree: ChartTree, nodeSep: number) {
       if (below != null) packCentredOnChildren(y, below)
       else packKeeping(y)
     }
-    for (let i = 1; i < ys.length; i++) packUnderParents(ys[i], ys[i - 1])
-    for (const y of ys.filter((y) => y > mainY)) {
+    for (const y of ys.filter((y) => y >= mainY)) {
       const above = [...ys].reverse().find((other) => other < y)
       if (above != null) packUnderParents(y, above)
     }
