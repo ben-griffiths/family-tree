@@ -1,50 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
-export const FEEDBACK_TYPES = [
-  'Correction',
-  'Missing info',
-  'Share a photo',
-  'Story or memory',
-  'Other',
-] as const
-
-export type FeedbackType = (typeof FEEDBACK_TYPES)[number]
-
-const GENERAL = 'General / whole tree'
-
-export interface FeedbackDraft {
-  about: string
-}
-
-function isGeneral(about: string) {
-  const t = about.trim()
-  return t === '' || t.toLowerCase() === GENERAL.toLowerCase()
-}
-
-export function buildFeedbackMessage(input: {
-  about: string
-  type: FeedbackType
-  from: string
-  details: string
-}) {
-  const about = isGeneral(input.about) ? GENERAL : input.about.trim()
-  const subject = about === GENERAL ? `[Family Tree] ${input.type}` : `[Family Tree] ${input.type}: ${about}`
-  const lines = [
-    input.from.trim() ? `From: ${input.from.trim()}` : 'From: (not given)',
-    `About: ${about}`,
-    `Type: ${input.type}`,
-    '',
-    input.details.trim() || '(No details written.)',
-  ]
-  return { subject, body: lines.join('\n') }
+export function buildFeedbackMessage(about: string, details: string) {
+  const who = about.trim()
+  const subject = who ? `Family tree note: ${who}` : 'Family tree note'
+  return { subject, body: details }
 }
 
 export function mailtoHref(email: string, subject: string, body: string) {
   return `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
 
-export function clipboardText(email: string, subject: string, body: string) {
-  return `To: ${email}\nSubject: ${subject}\n\n${body}\n`
+export function clipboardText(email: string, body: string) {
+  const text = body.trim()
+  return text ? `${email}\n\n${text}` : email
 }
 
 export function FeedbackModal({
@@ -58,18 +26,17 @@ export function FeedbackModal({
 }) {
   const titleId = useId()
   const ref = useRef<HTMLDialogElement>(null)
-  const firstRef = useRef<HTMLInputElement>(null)
-  const [about, setAbout] = useState(initialAbout)
-  const [type, setType] = useState<FeedbackType>('Correction')
-  const [from, setFrom] = useState('')
+  const textRef = useRef<HTMLTextAreaElement>(null)
   const [details, setDetails] = useState('')
   const [copied, setCopied] = useState(false)
+  const about = initialAbout.trim()
+  const { subject, body } = buildFeedbackMessage(about, details)
 
   useEffect(() => {
     const d = ref.current
     if (!d) return
     if (!d.open) d.showModal()
-    const t = window.setTimeout(() => firstRef.current?.focus(), 20)
+    const t = window.setTimeout(() => textRef.current?.focus(), 20)
     const onCancel = (e: Event) => {
       e.preventDefault()
       onClose()
@@ -81,14 +48,12 @@ export function FeedbackModal({
     }
   }, [onClose])
 
-  const { subject, body } = buildFeedbackMessage({ about, type, from, details })
-
   const openMail = () => {
     window.location.href = mailtoHref(email, subject, body)
   }
 
   const copyAll = async () => {
-    const text = clipboardText(email, subject, body)
+    const text = clipboardText(email, body)
     try {
       await navigator.clipboard.writeText(text)
     } catch {
@@ -124,8 +89,11 @@ export function FeedbackModal({
         }}
       >
         <header className="feedback__head">
-          <h2 id={titleId}>Send feedback</h2>
-          <button type="button" className="icon-btn feedback__close" onClick={onClose} aria-label="Close feedback">
+          <div>
+            <h2 id={titleId}>Send a note</h2>
+            {about ? <p className="feedback__about">About {about}</p> : null}
+          </div>
+          <button type="button" className="icon-btn feedback__close" onClick={onClose} aria-label="Close">
             <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
               <path d="M5 5l10 10M15 5 5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
             </svg>
@@ -133,79 +101,28 @@ export function FeedbackModal({
         </header>
 
         <div className="feedback__body">
-          <p className="feedback__lede">
-            Corrections, missing details, stories and photographs all help the family tree. A message will open in your
-            email app, addressed to Family Historian.
-          </p>
-
           <label className="feedback__field">
-            <span>About</span>
-            <input
-              ref={firstRef}
-              type="text"
-              value={about}
-              onChange={(e) => setAbout(e.target.value)}
-              placeholder={GENERAL}
-              autoComplete="off"
-            />
-          </label>
-          <button
-            type="button"
-            className="linkish feedback__general"
-            onClick={() => setAbout(GENERAL)}
-          >
-            Use “{GENERAL}”
-          </button>
-
-          <fieldset className="feedback__types">
-            <legend>Type</legend>
-            <div className="feedback__pills">
-              {FEEDBACK_TYPES.map((t) => (
-                <label key={t} className={type === t ? 'is-on' : undefined}>
-                  <input
-                    type="radio"
-                    name="feedback-type"
-                    value={t}
-                    checked={type === t}
-                    onChange={() => setType(t)}
-                  />
-                  {t}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <label className="feedback__field">
-            <span>Your name <em>(optional)</em></span>
-            <input
-              type="text"
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-              placeholder="For example, Uncle Pete or Mum"
-              autoComplete="name"
-            />
-          </label>
-
-          <label className="feedback__field">
-            <span>Details</span>
+            <span className="visually-hidden">Your note</span>
             <textarea
-              rows={6}
+              ref={textRef}
+              rows={7}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              placeholder="What should be added, changed, or remembered?"
+              placeholder="Spotted a mistake, know a story, or want to share a photo? Just jot it down..."
             />
           </label>
-
-          <p className="feedback__note">Photos welcome — you can attach them right in the email that opens.</p>
         </div>
 
         <footer className="feedback__foot">
-          <button type="submit" className="btn btn--primary">
-            Open in email app
-          </button>
-          <button type="button" className="btn" onClick={() => void copyAll()}>
-            {copied ? 'Copied!' : 'Copy message & address'}
-          </button>
+          <div className="feedback__actions">
+            <button type="submit" className="btn btn--primary">
+              Send
+            </button>
+            <button type="button" className="feedback__copy" onClick={() => void copyAll()}>
+              {copied ? 'Copied' : 'Copy instead'}
+            </button>
+          </div>
+          <p className="feedback__note">You can attach photos once your email opens.</p>
         </footer>
       </form>
     </dialog>
