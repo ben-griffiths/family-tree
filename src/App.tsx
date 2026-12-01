@@ -3,6 +3,7 @@ import { buildModel, type Model, type PortraitRecord } from './data/model'
 import type { RawTree } from './data/types'
 import { Header } from './components/Header'
 import { PersonDrawer } from './components/PersonDrawer'
+import { FeedbackModal } from './components/FeedbackModal'
 import { FocusTrail } from './components/FocusTrail'
 import { PasswordGate } from './components/PasswordGate'
 import { FamilyView } from './views/FamilyView'
@@ -70,6 +71,7 @@ export default function App() {
   const [gateError, setGateError] = useState<string | null>(null)
   const [route, setRoute] = useState(parseHash)
   const [selected, setSelected] = useState<string | null>(null)
+  const [feedbackAbout, setFeedbackAbout] = useState<string | null>(null)
   const [trail, setTrail] = useState<string[]>([])
 
   const applyUnlocked = useCallback((data: UnlockedData) => {
@@ -215,6 +217,7 @@ export default function App() {
         focusId={focusId}
         onViewChange={closePerson}
         onLock={handleLock}
+        onFeedback={model.feedbackEmail ? () => setFeedbackAbout('') : undefined}
         onPick={(id) => {
           go(route.view === 'list' ? 'family' : route.view, id)
           setSelected(id)
@@ -234,7 +237,15 @@ export default function App() {
         onFocus={(id) => {
           makeFocus(id)
         }}
+        onFeedback={model.feedbackEmail ? (about) => setFeedbackAbout(about) : undefined}
       />
+      {model.feedbackEmail && feedbackAbout !== null ? (
+        <FeedbackModal
+          email={model.feedbackEmail}
+          initialAbout={feedbackAbout}
+          onClose={() => setFeedbackAbout(null)}
+        />
+      ) : null}
     </div>
   )
 }

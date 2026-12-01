@@ -13,6 +13,7 @@ interface Props {
   onClose: () => void
   onOpen: (id: string) => void
   onFocus: (id: string) => void
+  onFeedback?: (about: string) => void
 }
 
 const KIND_NOTE: Record<string, string> = {
@@ -30,7 +31,7 @@ const KIND_NOTE: Record<string, string> = {
  * Person record. A non-modal dialog: the tree stays usable beside it on wide
  * screens; on narrow screens it is styled as a bottom sheet.
  */
-export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, onFocus }: Props) {
+export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, onFocus, onFeedback }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const person = personId ? model.people.get(personId) : undefined
@@ -131,6 +132,14 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
             <Family model={model} person={person} onOpen={onOpen} />
 
             {!person.living && <Sources person={person} />}
+
+            {onFeedback ? (
+              <p className="drawer__feedback">
+                <button type="button" className="linkish" onClick={() => onFeedback(person.name)}>
+                  Suggest a correction or share a photo
+                </button>
+              </p>
+            ) : null}
           </div>
         </>
       )}

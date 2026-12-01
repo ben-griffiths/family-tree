@@ -675,6 +675,36 @@ def _is_meaningful_move(a: dict | None, b: dict | None) -> bool:
     return True
 
 
+
+def apply_site_settings(tree: dict) -> None:
+    """Merge site-only settings from a file that stays outside this repository.
+
+    The feedback address belongs in the encrypted payload, never hardcoded here.
+    """
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[2] / "family-tree-private" / "site.json",
+        here.parents[1].parent / "family-tree-private" / "site.json",
+    ]
+    seen = set()
+    for path in candidates:
+        try:
+            path = path.resolve()
+        except OSError:
+            continue
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            site = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        email = site.get("feedbackEmail") if isinstance(site, dict) else None
+        if isinstance(email, str) and "@" in email.strip() and "." in email:
+            tree["feedbackEmail"] = email.strip()
+        return
+
+
 def build(private: dict, now: datetime) -> dict:
     people_in = private["people"]
     people_by_id = {p["id"]: p for p in people_in}
@@ -889,6 +919,7 @@ def build(private: dict, now: datetime) -> dict:
         "conflicts": conflicts_out,
     }
     tree["map"] = build_map(tree, private, deceased_ids)
+    apply_site_settings(tree)
     return tree
 
 

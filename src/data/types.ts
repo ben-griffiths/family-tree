@@ -131,6 +131,8 @@ export interface RawTree {
   generatedAt: string
   title: string
   focusPersonId: string
+  /** Address for family feedback; only present after the bundle is decrypted. */
+  feedbackEmail?: string
   people: RawPerson[]
   relationships: RawRelationship[]
   events: RawEvent[]

@@ -310,6 +310,41 @@ def inspect_private_tree(root: Path, errors: list[str]) -> None:
         check_map_privacy(data, errors, f"inspect:{path.name}")
 
 
+
+def check_shipped_contact(root: Path, errors: list[str]) -> None:
+    """Email addresses must not appear in plaintext source or the built site."""
+    skip_dirs = {".git", "node_modules", ".vite", "private-bundle", "tmp-previews", "previews"}
+    skip_names = {"tree.enc.json", "package-lock.json", "package.json"}
+    roots = [root / "src", root / "scripts", root / "public", root / "dist", root]
+    seen: set[Path] = set()
+    for folder in roots:
+        if not folder.exists():
+            continue
+        paths = folder.rglob("*") if folder != root else folder.glob("*")
+        for path in paths:
+            if not path.is_file():
+                continue
+            if any(part in skip_dirs for part in path.parts):
+                continue
+            if path.name in skip_names or path.suffix.lower() not in {".ts", ".tsx", ".js", ".mjs", ".css", ".html", ".json", ".txt", ".py"}:
+                continue
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            # Flag actual addresses only. The word "email" is used in types
+            # and UI copy, and must not trip this check.
+            if re.search(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text):
+                fail(f"plaintext email address must not appear in {path.relative_to(root).as_posix()}", errors)
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     errors: list[str] = []
@@ -322,6 +357,7 @@ def main() -> int:
     check_repo_files(root, errors)
     check_shipped_portraits(root, errors)
     check_git_tracked(root, errors)
+    check_shipped_contact(root, errors)
     inspect_private_tree(root, errors)
     if errors:
         print("PRIVACY CHECK FAILED:", file=sys.stderr)

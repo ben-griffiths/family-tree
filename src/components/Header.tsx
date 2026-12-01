@@ -11,9 +11,10 @@ interface Props {
   onPick: (id: string) => void
   onViewChange: () => void
   onLock?: () => void
+  onFeedback?: () => void
 }
 
-export function Header({ model, view, focusId, onPick, onViewChange, onLock }: Props) {
+export function Header({ model, view, focusId, onPick, onViewChange, onLock, onFeedback }: Props) {
   return (
     <header className="masthead">
       <a className="skip" href="#main">
@@ -36,20 +37,37 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock }: P
         ))}
       </nav>
       <Search model={model} onPick={onPick} />
-      {onLock ? (
-        <button type="button" className="masthead__lock" onClick={onLock}>
-          <svg className="masthead__lock-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-            <path
-              d="M6 8.5V6.2a4 4 0 0 1 8 0v2.3M6.5 8.5h7A1.5 1.5 0 0 1 15 10v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15v-5A1.5 1.5 0 0 1 6.5 8.5Z"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span className="masthead__lock-label">Lock</span>
-        </button>
-      ) : null}
+      <div className="masthead__tools">
+        {onFeedback ? (
+          <button type="button" className="masthead__feedback" onClick={onFeedback}>
+            <svg className="masthead__feedback-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+              <path
+                d="M4.5 4.5h11v8.2h-3.6L8.2 15.6v-2.9H4.5V4.5Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+              <path d="M7 8h6M7 10.2h4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <span className="masthead__feedback-label">Feedback</span>
+          </button>
+        ) : null}
+        {onLock ? (
+          <button type="button" className="masthead__lock" onClick={onLock}>
+            <svg className="masthead__lock-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+              <path
+                d="M6 8.5V6.2a4 4 0 0 1 8 0v2.3M6.5 8.5h7A1.5 1.5 0 0 1 15 10v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15v-5A1.5 1.5 0 0 1 6.5 8.5Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="masthead__lock-label">Lock</span>
+          </button>
+        ) : null}
+      </div>
     </header>
   )
 }

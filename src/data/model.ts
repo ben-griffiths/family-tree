@@ -106,6 +106,8 @@ export interface Model {
   parentConfidence: Map<string, Confidence>
   /** Places and movements for deceased, public people. Null for bundles without places. */
   map: MapModel | null
+  /** Family Historian inbox, from the decrypted bundle. Empty if the tree has none. */
+  feedbackEmail: string | null
 }
 
 export interface MapModel {
@@ -392,7 +394,15 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     partnershipConfidence,
     parentConfidence,
     map: buildMapModel(raw.map, people),
+    feedbackEmail: readFeedbackEmail(raw.feedbackEmail),
   }
+}
+
+function readFeedbackEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const email = value.trim()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null
+  return email
 }
 
 export interface ChartDatum {

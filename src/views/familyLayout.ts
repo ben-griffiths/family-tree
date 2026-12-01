@@ -474,6 +474,36 @@ function arrangeFamilies(tree: ChartTree, nodeSep: number) {
       const above = [...ys].reverse().find((other) => other < y)
       if (above != null) packUnderParents(y, above)
     }
+    for (const y of ys) resolveRowOverlaps(rows.get(y) ?? [], nodeSep)
+  }
+  for (const y of ys) resolveRowOverlaps(rows.get(y) ?? [], nodeSep)
+}
+
+/**
+ * Last safety net: no two cards on the same row may sit closer than a card
+ * width, so a sibling wing cannot overlap a neighbouring couple.
+ */
+function resolveRowOverlaps(nodes: TreeNode[], nodeSep: number) {
+  const minGap = Math.max(nodeSep, CARD_W)
+  const seen = new Set<string>()
+  const list: TreeNode[] = []
+  for (const n of [...nodes].sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))) {
+    if (isStub(n.data) || seen.has(n.data.id)) continue
+    seen.add(n.data.id)
+    list.push(n)
+  }
+  for (let iter = 0; iter < 80; iter++) {
+    list.sort((a, b) => a.x - b.x || a.data.id.localeCompare(b.data.id))
+    let moved = false
+    for (let i = 0; i < list.length - 1; i++) {
+      const need = minGap - (list[i + 1].x - list[i].x)
+      if (need > 0.5) {
+        list[i].x -= need / 2
+        list[i + 1].x += need / 2
+        moved = true
+      }
+    }
+    if (!moved) break
   }
 }
 
