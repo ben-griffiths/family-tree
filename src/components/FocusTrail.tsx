@@ -1,6 +1,8 @@
 import type { Model } from '../data/model'
 import { hrefFor, type ViewName } from '../App'
 
+export const FAMILY_GENS_SLOT_ID = 'family-gens-slot'
+
 export function FocusTrail({ model, trail, focusId, view }: { model: Model; trail: string[]; focusId: string; view: ViewName }) {
   const home = model.focusPersonId
   return (
@@ -21,11 +23,14 @@ export function FocusTrail({ model, trail, focusId, view }: { model: Model; trai
           )
         })}
       </ol>
-      {focusId !== home && (
-        <a className="trail__home" href={hrefFor(view, home)}>
-          Back to {model.people.get(home)?.given || 'start'}
-        </a>
-      )}
+      <div className="trail__end">
+        {focusId !== home && (
+          <a className="trail__home" href={hrefFor(view, home)}>
+            Back to {model.people.get(home)?.given || 'start'}
+          </a>
+        )}
+        <span id={FAMILY_GENS_SLOT_ID} className="trail__gens" />
+      </div>
     </nav>
   )
 }

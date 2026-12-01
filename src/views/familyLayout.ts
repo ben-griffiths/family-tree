@@ -620,8 +620,9 @@ export function rerouteFamilyLinks(svg: SVGElement | null) {
     group.x1 = Math.max(group.x1, child.x, group.midX)
   })
 
-  // Visible marriage bar sits just below the parent cards, toward the children.
-  const barFromParents = (parentY: number, toward: number) => parentY + toward * (CARD_H / 2 - 2)
+  // Bottom edge of the parent cards: the sibling bar lives in the gap below this,
+  // while the drop stem itself meets a couple's marriage line at mid-height.
+  const parentEdge = (parentY: number, toward: number) => parentY + toward * (CARD_H / 2)
 
   // Assign a mid-line lane to each couple so overlapping bars do not share a y.
   const laneOf = new Map<string, number>()
@@ -645,7 +646,7 @@ export function rerouteFamilyLinks(svg: SVGElement | null) {
   }
 
   const midYOf = (group: CoupleGroup) => {
-    const top = barFromParents(group.parentY, group.toward)
+    const top = parentEdge(group.parentY, group.toward)
     const bottom = group.childY - group.toward * (CARD_H / 2)
     const gap = bottom - top
     // Place the first lane near the middle of the gap, then step toward the children.
@@ -661,21 +662,24 @@ export function rerouteFamilyLinks(svg: SVGElement | null) {
 
   for (const group of groups.values()) {
     const midY = midYOf(group)
-    const barY = barFromParents(group.parentY, group.toward)
+    // Meet a couple's marriage bar at its midpoint, forming a continuous T.
+    // A single parent has no marriage bar; the stem is tucked under the card
+    // and emerges flush with the lower (or upper) edge.
+    const joinY = group.parents.length >= 2 ? group.parentY : parentEdge(group.parentY, group.toward)
     for (const { link, child } of group.links) {
-      pathFor.set(link, elbowPath(child.x, child.y, midY, group.midX, barY))
+      pathFor.set(link, elbowPath(child.x, child.y, midY, group.midX, joinY))
     }
   }
 
   for (const { link, a, b } of spouseLinks) {
-    // Marriage line sits at the vertical centre of both cards, in the gap
-    // between their inner edges, not along the top or bottom of the row.
+    // Marriage line sits at the vertical centre of both cards. Ends tuck a
+    // couple of pixels under each card so the join is flush, with no gap.
     const y = (a.y + b.y) / 2
     const left = Math.min(a.x, b.x)
     const right = Math.max(a.x, b.x)
-    const inset = CARD_W / 2
-    const x1 = left + inset
-    const x2 = right - inset
+    const overlap = 3
+    const x1 = left + CARD_W / 2 - overlap
+    const x2 = right - CARD_W / 2 + overlap
     if (x2 > x1) pathFor.set(link, `M${x1},${y}L${x2},${y}`)
   }
 

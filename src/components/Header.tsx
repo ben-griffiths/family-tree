@@ -1,4 +1,4 @@
-﻿import { useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { Model } from '../data/model'
 import { lifeSpan } from '../data/format'
 import { VIEWS, hrefFor, type ViewName } from '../App'
@@ -35,14 +35,21 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock }: P
           </a>
         ))}
       </nav>
-      <div className="masthead__tools">
-        <Search model={model} onPick={onPick} />
-        {onLock ? (
-          <button type="button" className="masthead__lock" onClick={onLock}>
-            Lock
-          </button>
-        ) : null}
-      </div>
+      <Search model={model} onPick={onPick} />
+      {onLock ? (
+        <button type="button" className="masthead__lock" onClick={onLock}>
+          <svg className="masthead__lock-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path
+              d="M6 8.5V6.2a4 4 0 0 1 8 0v2.3M6.5 8.5h7A1.5 1.5 0 0 1 15 10v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 5 15v-5A1.5 1.5 0 0 1 6.5 8.5Z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span className="masthead__lock-label">Lock</span>
+        </button>
+      ) : null}
     </header>
   )
 }
@@ -50,6 +57,7 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock }: P
 function Search({ model, onPick }: { model: Model; onPick: (id: string) => void }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [active, setActive] = useState(0)
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -65,13 +73,45 @@ function Search({ model, onPick }: { model: Model; onPick: (id: string) => void 
     onPick(id)
     setQ('')
     setOpen(false)
+    setExpanded(false)
     inputRef.current?.blur()
+  }
+
+  const expand = () => {
+    setExpanded(true)
+    setOpen(true)
+    requestAnimationFrame(() => inputRef.current?.focus())
+  }
+
+  const collapse = () => {
+    setOpen(false)
+    setExpanded(false)
+    if (!q.trim()) setQ('')
   }
 
   const showList = open && q.trim().length > 0
 
   return (
-    <div className="search" role="search">
+    <div className={`search${expanded ? ' search--open' : ''}`} role="search">
+      <button
+        type="button"
+        className="search__toggle"
+        aria-expanded={expanded}
+        aria-controls={`${listId}-input`}
+        onClick={() => (expanded ? collapse() : expand())}
+      >
+        {expanded ? (
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <circle cx="8.5" cy="8.5" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+            <path d="M12.3 12.3 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        )}
+        <span className="visually-hidden">{expanded ? 'Close search' : 'Find a person'}</span>
+      </button>
       <label htmlFor={`${listId}-input`} className="visually-hidden">
         Find a person
       </label>
@@ -92,9 +132,18 @@ function Search({ model, onPick }: { model: Model; onPick: (id: string) => void 
           setQ(e.target.value)
           setActive(0)
           setOpen(true)
+          setExpanded(true)
         }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onFocus={() => {
+          setOpen(true)
+          setExpanded(true)
+        }}
+        onBlur={() =>
+          setTimeout(() => {
+            setOpen(false)
+            if (!q.trim()) setExpanded(false)
+          }, 150)
+        }
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault()
@@ -106,7 +155,13 @@ function Search({ model, onPick }: { model: Model; onPick: (id: string) => void 
             e.preventDefault()
             choose(results[active].id)
           } else if (e.key === 'Escape') {
-            setOpen(false)
+            if (q) {
+              setQ('')
+              setOpen(false)
+            } else {
+              collapse()
+              inputRef.current?.blur()
+            }
           }
         }}
       />
@@ -135,4 +190,3 @@ function Search({ model, onPick }: { model: Model; onPick: (id: string) => void 
     </div>
   )
 }
-

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as d3 from 'd3'
 import * as f3 from 'family-chart'
 import 'family-chart/styles/family-chart.css'
@@ -7,6 +8,7 @@ import { pairKey, parentKey, toChartData, weakest, type Model } from '../data/mo
 import { CONFIDENCE_HELP, CONFIDENCE_LABEL, escapeHtml, lifeSpan } from '../data/format'
 import type { Confidence } from '../data/types'
 import { Legend } from '../components/Legend'
+import { FAMILY_GENS_SLOT_ID } from '../components/FocusTrail'
 import { iconSvg } from '../components/LifeIcon'
 import {
   applyCompactClass,
@@ -123,6 +125,10 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
   const selectedRef = useRef(selectedId)
   selectedRef.current = selectedId
   const [allGenerations, setAllGenerations] = useState(true)
+  const [gensSlot, setGensSlot] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    setGensSlot(document.getElementById(FAMILY_GENS_SLOT_ID))
+  }, [])
   const allGenerationsRef = useRef(allGenerations)
   allGenerationsRef.current = allGenerations
 
@@ -268,27 +274,33 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
           </svg>
         </button>
       </div>
-      <button
-        type="button"
-        className={`family__gens${allGenerations ? ' is-on' : ''}`}
-        aria-pressed={allGenerations}
-        title={
-          allGenerations
-            ? 'Show a closer view of four ancestor generations'
-            : 'Show every ancestor and descendant generation'
-        }
-        onClick={() => {
-          const next = !allGenerations
-          setAllGenerations(next)
-          const chart = chartRef.current
-          if (!chart) return
-          applyGenerationDepth(chart, next)
-          chart.updateTree({ tree_position: 'inherit', transition_time: transition() })
-          fitReadable(chart, transition(), selectedId !== null)
-        }}
-      >
-        {allGenerations ? 'All generations' : 'Show all generations'}
-      </button>
+      {(() => {
+        const gens = (
+          <button
+            type="button"
+            className={`family__gens${allGenerations ? ' is-on' : ''}`}
+            aria-pressed={allGenerations}
+            title={
+              allGenerations
+                ? 'Show a closer view of four ancestor generations'
+                : 'Show every ancestor and descendant generation'
+            }
+            onClick={() => {
+              const next = !allGenerations
+              setAllGenerations(next)
+              const chart = chartRef.current
+              if (!chart) return
+              applyGenerationDepth(chart, next)
+              chart.updateTree({ tree_position: 'inherit', transition_time: transition() })
+              fitReadable(chart, transition(), selectedId !== null)
+            }}
+          >
+            <span className="family__gens-long">All generations</span>
+            <span className="family__gens-short">All gens</span>
+          </button>
+        )
+        return gensSlot ? createPortal(gens, gensSlot) : gens
+      })()}
     </section>
   )
 }
