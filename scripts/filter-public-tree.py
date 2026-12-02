@@ -848,6 +848,8 @@ def build(private: dict, now: datetime) -> dict:
             kind = "marriage" if partner.get("married") else (partner.get("type") or "partner")
             if kind in ("spouse", "wife", "husband", "married"):
                 kind = "marriage"
+            if kind in ("former-partner", "former_partner", "ex-partner", "ex"):
+                kind = "separated"
             rel: dict[str, Any] = {
                 "id": f"r-ps-{a}-{b}",
                 "type": "partnership",
