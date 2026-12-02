@@ -13,7 +13,13 @@
  *   - sibling bars in one gap never share or nearly share a y,
  *   - every bar keeps clear of the cards above and below it,
  *   - every drawn person with a parents list has real parent cards,
- *   - no line runs underneath a card that is not one of its own ends.
+ *   - no line runs underneath a card that is not one of its own ends,
+ *   - every parent-child path is drawn up to its own parent cards (by card,
+ *     not by person id, so a person drawn twice cannot borrow the other copy's line),
+ *   - every ancestor card, including each copy of a person drawn twice
+ *     (pedigree collapse), has a drawn line down to a child, and only to its own children.
+ * A synthetic fixture (a husband and wife who both list the same parents) is
+ * checked as well as the real tree.
  * Crossings (stems through another family's bar), parent drift (distance of
  * parents from the centre of their children) and chart width are reported.
  *
@@ -26,8 +32,8 @@
  */
 import { readFileSync } from 'node:fs'
 import * as f3 from 'family-chart'
-import { buildModel, toChartData } from '../src/data/model'
-import type { RawTree } from '../src/data/types'
+import { buildModel, toChartData, type Model } from '../src/data/model'
+import type { RawPerson, RawRelationship, RawTree } from '../src/data/types'
 import {
   BUS_CARD_CLEARANCE,
   BUS_LANE_MIN,
@@ -49,7 +55,7 @@ const treePath = treeArg >= 0 ? argv[treeArg + 1] : '../family-tree-private/tree
 const verbose = argv.includes('--verbose')
 
 const raw = JSON.parse(readFileSync(treePath, 'utf8')) as RawTree
-const model = buildModel(raw)
+const realModel = buildModel(raw)
 
 type Node = TreeNode & { children?: TreeNode[]; coparent?: TreeNode; duplicate?: number }
 type LibLink = LinkDatum & { id: string }
@@ -92,13 +98,35 @@ type Result = {
   orphanLinks: number
   crossings: number
   hiddenLines: number
+  misrouted: number
+  orphanAncestors: number
+  orphanDuplicates: number
+  wrongChild: number
   minBusGap: number
   maxDrift: number
   sumDrift: number
   width: number
 }
 
-function check(focusId: string, allGenerations: boolean): Result {
+/** Per-card detail kept for targeted assertions after the table. */
+type Detail = {
+  /** Every visible card, by person id. */
+  cardsById: Map<string, Node[]>
+  /** For each card, the child cards its drawn lines run down to. */
+  childEdges: Map<Node, Node[]>
+  /** People drawn more than once, with their copy counts. */
+  duplicates: Map<string, number>
+}
+
+const keyOf = (n: Node) => n.tid ?? n.data.id
+
+/** A link's own parent cards, by card (the library repeats a lone parent as both ends). */
+function ownParents(l: LinkDatum): Node[] {
+  const ancestry = Array.isArray(l.target)
+  return [...new Set(ancestry ? asNodes(l.target) : asNodes(l.source))]
+}
+
+function check(model: Model, focusId: string, allGenerations: boolean, prefix = ''): Result & { detail: Detail } {
   const store = f3.createStore({
     data: JSON.parse(JSON.stringify(toChartData(model))),
     main_id: focusId,
@@ -115,7 +143,7 @@ function check(focusId: string, allGenerations: boolean): Result {
   const tree = (store.getTree() as unknown as { data: Node[] }).data
   const cards = tree.filter((d) => !d.data.to_add)
   const orphanLinks = tree.filter((d) => d.parents && (d.parents.length === 0 || d.parents.some((p) => !p))).length
-  const label = `${focusId} ${allGenerations ? 'all gens' : 'default'}`
+  const label = `${prefix}${focusId} ${allGenerations ? 'all gens' : 'default'}`
   const say = (msg: string) => verbose && console.log(`  [${label}] ${msg}`)
   const nameOf = (id: string) => model.people.get(id)?.name ?? id
   const name = (n: TreeNode) => nameOf(n.data.id)
@@ -199,6 +227,9 @@ function check(focusId: string, allGenerations: boolean): Result {
     adj.set(b, (adj.get(b) ?? new Set()).add(a))
   }
   const addTo = (m: Map<Node, Set<string>>, n: Node, id: string) => m.set(n, (m.get(n) ?? new Set()).add(id))
+  const childEdges = new Map<Node, Node[]>()
+  let misrouted = 0
+  let wrongChild = 0
   for (const l of drawn) {
     if (l.spouse) {
       const [a, b] = [...asNodes(l.source), ...asNodes(l.target)]
@@ -210,13 +241,53 @@ function check(focusId: string, allGenerations: boolean): Result {
     }
     const ancestry = Array.isArray(l.target)
     const child = (ancestry ? asNodes(l.source) : asNodes(l.target))[0]
-    const parents = [...new Set(ancestry ? asNodes(l.target) : asNodes(l.source))]
     if (!child) continue
-    for (const p of parents) {
+    // Use the cards the router really drew this path to, not the link's own
+    // ends: a path drawn to the wrong copy of a duplicated person must not
+    // count as joining the right one.
+    const routed = [...new Set((plan.routedParents.get(l) ?? []) as Node[])]
+    const own = ownParents(l)
+    const sameCards = routed.length === own.length && own.every((p) => routed.includes(p))
+    // Independently of the router's bookkeeping, the path must end above the
+    // middle of its own parent cards.
+    const pts = [...(plan.paths.get(l) ?? '').matchAll(/[ML]([-\d.e]+),([-\d.e]+)/g)]
+    const endX = pts.length ? +pts[pts.length - 1][1] : NaN
+    const ownMid = own.reduce((s, p) => s + p.x, 0) / Math.max(1, own.length)
+    if (!sameCards || !(Math.abs(endX - ownMid) <= 0.5)) {
+      misrouted++
+      say(`line from ${name(child)} is drawn to ${routed.map((p) => keyOf(p)).join(' + ')} instead of ${own.map((p) => keyOf(p)).join(' + ')}`)
+    }
+    const recordedParents = new Set((model.people.get(child.data.id)?.parents ?? []).map((x) => x.personId))
+    for (const p of routed) {
       addTo(linkedParents, child, p.data.id)
       join(child, p)
+      childEdges.set(p, [...(childEdges.get(p) ?? []), child])
+      if (!recordedParents.has(p.data.id)) {
+        wrongChild++
+        say(`line from ${name(p)} runs down to ${name(child)}, who is not their child`)
+      }
     }
   }
+
+  // Every ancestor card was placed for a child, so it must have a line to one.
+  // Siblings of ancestors are children here, not parents, and are covered by missingParent.
+  const focusCard = cards.find((d) => d.data.id === focusId && !d.sibling && !d.added)
+  const ancestorCards = cards.filter((c) => c.is_ancestry && !c.sibling && !c.added && c !== focusCard)
+  const orphanAncestorCards = ancestorCards.filter((c) => !(childEdges.get(c)?.length))
+  for (const c of orphanAncestorCards) say(`ancestor card ${keyOf(c)} has no line to any child`)
+  // Every copy of a person drawn more than once must have a parent-child line
+  // of its own (a marriage bar to the other orphaned copy does not count).
+  const duplicates = new Map<string, number>()
+  for (const [id, copies] of visibleById) if (copies.length > 1) duplicates.set(id, copies.length)
+  const orphanDuplicateCards = cards.filter(
+    (c) =>
+      duplicates.has(c.data.id) &&
+      !(childEdges.get(c)?.length) &&
+      !(linkedParents.get(c)?.size) &&
+      // A partner drawn beside a descendant (added card) is joined by their marriage bar.
+      !(c.added && marriagesOf.get(c)?.size),
+  )
+  for (const c of orphanDuplicateCards) say(`copy ${keyOf(c)} of ${name(c)} has no parent or child line`)
 
   let missingParent = 0
   for (const c of cards) {
@@ -347,17 +418,170 @@ function check(focusId: string, allGenerations: boolean): Result {
     orphanLinks,
     crossings,
     hiddenLines,
+    misrouted,
+    orphanAncestors: orphanAncestorCards.length,
+    orphanDuplicates: orphanDuplicateCards.length,
+    wrongChild,
     minBusGap: Number.isFinite(minBusGap) ? Math.round(minBusGap * 10) / 10 : -1,
     maxDrift,
     sumDrift,
     width: Math.round(Math.max(...xs) - Math.min(...xs) + CARD_W),
+    detail: { cardsById: visibleById, childEdges, duplicates },
   }
 }
 
+/* ------------------------------------------------------------------------ */
+/* Synthetic fixture: a husband and wife who both list the same parents.    */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * A made-up family, not real people. The husband and wife both list the same
+ * parent couple, which family-chart draws twice (pedigree collapse). Each copy
+ * must be wired to the child it sits over, and to nobody else. One more
+ * generation above and an aunt on the shared parents cover the cascade and
+ * the ancestor-sibling placement.
+ */
+function sharedParentsFixture(): RawTree {
+  const person = (id: string, given: string, rel: string): RawPerson => ({
+    id,
+    living: false,
+    privacy: 'public',
+    names: [{ type: 'preferred', given, surname: 'Fixture', display: `${given} Fixture` }],
+    relationshipToFocus: rel,
+  })
+  const people = [
+    person('fx-child', 'Child', 'self'),
+    person('fx-husband', 'Husband', 'father'),
+    person('fx-wife', 'Wife', 'mother'),
+    person('fx-gf', 'Grandfather', 'grandfather'),
+    person('fx-gm', 'Grandmother', 'grandmother'),
+    person('fx-aunt', 'Aunt', 'aunt'),
+    person('fx-ggf', 'Greatgrandfather', 'great-grandfather'),
+    person('fx-ggm', 'Greatgrandmother', 'great-grandmother'),
+  ]
+  const partner = (a: string, b: string): RawRelationship => ({
+    id: `r-ps-${a}-${b}`,
+    type: 'partnership',
+    kind: 'marriage',
+    confidence: 'proven_certificate',
+    participants: [
+      { personId: a, role: 'partner' },
+      { personId: b, role: 'partner' },
+    ],
+  })
+  const parent = (p: string, c: string): RawRelationship => ({
+    id: `r-pc-${p}-${c}`,
+    type: 'parent_child',
+    kind: 'biological',
+    preferredDisplay: true,
+    confidence: 'possible',
+    participants: [
+      { personId: p, role: 'parent' },
+      { personId: c, role: 'child' },
+    ],
+  })
+  return {
+    schemaVersion: 1,
+    generatedAt: '2026-01-01T00:00:00Z',
+    title: 'Fixture',
+    focusPersonId: 'fx-child',
+    people,
+    relationships: [
+      partner('fx-husband', 'fx-wife'),
+      partner('fx-gf', 'fx-gm'),
+      partner('fx-ggf', 'fx-ggm'),
+      parent('fx-husband', 'fx-child'),
+      parent('fx-wife', 'fx-child'),
+      // Both partners list the same parents.
+      parent('fx-gf', 'fx-husband'),
+      parent('fx-gm', 'fx-husband'),
+      parent('fx-gf', 'fx-wife'),
+      parent('fx-gm', 'fx-wife'),
+      parent('fx-gf', 'fx-aunt'),
+      parent('fx-gm', 'fx-aunt'),
+      parent('fx-ggf', 'fx-gf'),
+      parent('fx-ggm', 'fx-gf'),
+    ],
+    events: [],
+    sources: [],
+    citations: [],
+  }
+}
+
+const extraFailures: string[] = []
+const results: (Result & { detail: Detail })[] = []
+
+const fixtureModel = buildModel(sharedParentsFixture())
+for (const all of [false, true]) {
+  const r = check(fixtureModel, 'fx-child', all, 'fixture: ')
+  results.push(r)
+  // The fixture must actually exercise pedigree collapse, or it proves nothing.
+  if (!r.detail.duplicates.has('fx-gf') || !r.detail.duplicates.has('fx-gm')) {
+    extraFailures.push(`${r.label}: expected the shared parents to be drawn twice, got ${JSON.stringify([...r.detail.duplicates])}`)
+  }
+  // Each copy of the shared parents runs down to exactly one of the couple, and the two copies to different ones.
+  for (const id of ['fx-gf', 'fx-gm']) {
+    const reached = (r.detail.cardsById.get(id) ?? []).map((c) =>
+      (r.detail.childEdges.get(c) ?? []).map((k) => k.data.id).filter((k) => k !== 'fx-aunt').sort().join(','),
+    )
+    if (reached.sort().join('|') !== 'fx-husband|fx-wife') {
+      extraFailures.push(`${r.label}: copies of ${id} run down to [${reached.join(' | ')}], expected one to the husband and one to the wife`)
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Real tree                                                                */
+/* ------------------------------------------------------------------------ */
+
 const focus = ['ben-griffiths', 'kay-a-fruin', 'elijah-griffiths', 'alina-senen']
-const results: Result[] = []
-for (const id of focus) for (const all of [false, true]) results.push(check(id, all))
-console.table(results)
+for (const id of focus) for (const all of [false, true]) results.push(check(realModel, id, all))
+
+/**
+ * Regression for a data error that made a husband and wife look like
+ * siblings (William Chandler wrongly listed Mary Ann Hillyard's parents).
+ * Once the data is right, her parents must be drawn once each, joined only
+ * to her. Skipped, with a note, for a tree that does not contain them.
+ */
+const collapse = { parents: ['joshua-hillyard', 'elizabeth-carter'], child: 'mary-ann-hillyard' }
+if (collapse.parents.every((id) => realModel.people.has(id)) && realModel.people.has(collapse.child)) {
+  let seen = 0
+  for (const r of results.filter((x) => !x.label.startsWith('fixture'))) {
+    for (const id of collapse.parents) {
+      const copies = r.detail.cardsById.get(id) ?? []
+      if (copies.length === 0) continue
+      seen++
+      if (copies.length !== 1) extraFailures.push(`${r.label}: ${id} is drawn ${copies.length} times, expected once`)
+      for (const c of copies) {
+        const kids = [...new Set((r.detail.childEdges.get(c) ?? []).map((k) => k.data.id))]
+        if (kids.join(',') !== collapse.child) {
+          extraFailures.push(`${r.label}: ${id} runs down to [${kids.join(', ')}], expected only ${collapse.child}`)
+        }
+      }
+    }
+  }
+  if (seen === 0) extraFailures.push(`${collapse.parents.join(' / ')} are not visible in any checked view, so the regression proves nothing`)
+} else {
+  console.log(`Note: ${collapse.parents.join(' / ')} not in this tree; skipping that regression.`)
+}
+
+console.table(results.map(({ detail: _detail, ...r }) => r))
+
+// Any person drawn more than once in the real tree, for information.
+const dupNames = new Map<string, number>()
+for (const r of results.filter((x) => !x.label.startsWith('fixture'))) {
+  for (const [id, n] of r.detail.duplicates) dupNames.set(id, Math.max(n, dupNames.get(id) ?? 0))
+}
+if (dupNames.size) {
+  console.log(
+    `People drawn more than once (pedigree collapse) in the real tree: ${[...dupNames]
+      .map(([id, n]) => `${realModel.people.get(id)?.name ?? id} x${n}`)
+      .join(', ')}`,
+  )
+} else {
+  console.log('No one is drawn more than once in the real tree.')
+}
+
 const failed = results.filter(
   (r) =>
     r.missingParent ||
@@ -369,10 +593,15 @@ const failed = results.filter(
     r.busClashes ||
     r.busClearance ||
     r.orphanLinks ||
-    r.hiddenLines,
+    r.hiddenLines ||
+    r.misrouted ||
+    r.orphanAncestors ||
+    r.orphanDuplicates ||
+    r.wrongChild,
 )
-if (failed.length) {
-  console.error(`Layout check failed for: ${failed.map((r) => r.label).join(', ')}`)
+for (const msg of extraFailures) console.error(`  - ${msg}`)
+if (failed.length || extraFailures.length) {
+  console.error(`Layout check failed for: ${[...failed.map((r) => r.label), ...(extraFailures.length ? ['targeted assertions'] : [])].join(', ')}`)
   process.exit(1)
 }
 console.log('Layout check passed.')

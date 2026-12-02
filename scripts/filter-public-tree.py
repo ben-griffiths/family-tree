@@ -15,6 +15,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tree_integrity import check_people, format_report  # noqa: E402
+
 CONF_MAP = {
     "proven-certificate": "proven_certificate",
     "proven_certificate": "proven_certificate",
@@ -957,8 +960,29 @@ def main() -> int:
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--places", type=Path, help="Optional gazetteer JSON if not already on the private survey")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with an error (and write nothing) if the private data has inconsistent family links",
+    )
     args = parser.parse_args()
     private = load_json(args.input)
+    # Links recorded on only one side are merged below, which hides mistakes
+    # such as a husband given his wife's parents. Report them loudly.
+    # npm run privacy-check fails on the errors while they remain.
+    issues = check_people(private)
+    has_errors = any(i.severity == "error" for i in issues)
+    if issues:
+        print(format_report(issues, str(args.input)), file=sys.stderr)
+        if has_errors and args.strict:
+            print("Not writing the public tree (--strict).", file=sys.stderr)
+            return 1
+        if has_errors:
+            print(
+                "Writing the public tree anyway; npm run privacy-check (and so npm run build) "
+                "will fail until these are fixed in people.json.",
+                file=sys.stderr,
+            )
     if args.places:
         gaz = load_json(args.places)
         if isinstance(gaz, dict) and "places" in gaz:

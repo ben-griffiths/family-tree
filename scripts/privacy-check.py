@@ -346,6 +346,41 @@ def inspect_private_tree(root: Path, errors: list[str]) -> None:
 
 
 
+def inspect_private_people(root: Path, errors: list[str]) -> None:
+    """Fail on inconsistent family links in the private survey, when it is present.
+
+    The survey is never in the repository, so CI skips this. Locally, a link
+    recorded on only one side (for example a husband given his wife's parents)
+    must be fixed before a build, because the public filter merges both sides
+    and the family chart would draw the result wrongly.
+    """
+    candidates = []
+    env = os.environ.get("FAMILY_TREE_INSPECT_PEOPLE")
+    if env:
+        candidates.append(Path(env))
+    candidates.append(root.parent / "family-tree-private" / "people.json")
+    for path in candidates:
+        try:
+            path = path.resolve()
+        except OSError:
+            continue
+        if not path.is_file():
+            continue
+        # Imported only when the private file is present, so CI never needs it.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from tree_integrity import check_people  # noqa: E402
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        issues = check_people(data)
+        for issue in issues:
+            if issue.severity == "error":
+                fail(f"data integrity ({path.name}): {issue.code}: {issue.message}", errors)
+            else:
+                print(f"warning: data integrity ({path.name}): {issue.code}: {issue.message}", file=sys.stderr)
+        return
+    print("Note: private people.json not found; skipping the family-link integrity check.")
+
+
 def check_shipped_contact(root: Path, errors: list[str]) -> None:
     """Email addresses must not appear in plaintext source or the built site."""
     skip_dirs = {".git", "node_modules", ".vite", "private-bundle", "tmp-previews", "previews"}
@@ -394,6 +429,7 @@ def main() -> int:
     check_git_tracked(root, errors)
     check_shipped_contact(root, errors)
     inspect_private_tree(root, errors)
+    inspect_private_people(root, errors)
     if errors:
         print("PRIVACY CHECK FAILED:", file=sys.stderr)
         for item in errors:

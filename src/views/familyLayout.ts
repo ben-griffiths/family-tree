@@ -99,12 +99,16 @@ function keepFullSiblingsOfMain(tree: ChartTree, nodeSep: number) {
   }
 }
 
-function parentNodesFor(tree: ChartTree, parentIds: string[]): TreeNode[] {
+/**
+ * Parent cards for a set of parent ids. A person can be drawn more than once
+ * (pedigree collapse), so take the copy nearest the card we are attaching to
+ * rather than whichever copy comes first.
+ */
+function parentNodesFor(tree: ChartTree, parentIds: string[], near: TreeNode): TreeNode[] {
   const found: TreeNode[] = []
   for (const id of parentIds) {
-    const node = tree.data.find(
-      (d) => d.data.id === id && !d.sibling && (d.is_ancestry || !d.added),
-    )
+    const copies = tree.data.filter((d) => d.data.id === id && !d.sibling && (d.is_ancestry || !d.added))
+    const node = copies.sort((a, b) => Math.abs(a.x - near.x) - Math.abs(b.x - near.x))[0]
     if (node && !found.includes(node)) found.push(node)
   }
   return found
@@ -132,7 +136,7 @@ function addAncestorSiblings(tree: ChartTree): Map<TreeNode, TreeNode[]> {
       const candParents = (cand.rels?.parents ?? []).map(String)
       if (!sharesAParent(parentIds, candParents)) continue
       const fromAnchor = (anchor.parents ?? []).filter((p) => candParents.includes(p.data.id))
-      const parents = fromAnchor.length ? fromAnchor : parentNodesFor(tree, candParents)
+      const parents = fromAnchor.length ? fromAnchor : parentNodesFor(tree, candParents, anchor)
       // Beyond the depth limit the shared parent is not drawn, so a sibling
       // would float with no connector. Leave them for the deeper view.
       if (parents.length === 0) continue
@@ -613,29 +617,34 @@ export type LinkDatum = {
 
 const asNodes = (x: LinkNode | LinkNode[]): LinkNode[] => (Array.isArray(x) ? x : [x]).filter(Boolean)
 
-function coupleKey(link: LinkDatum): string {
-  if (link.spouse) {
-    const ids = [...asNodes(link.source), ...asNodes(link.target)].map((n) => n.data.id).sort()
-    return `sp:${ids.join(',')}`
+/**
+ * A key for one drawn card, not for the person on it. When the same ancestors
+ * are reached by two routes (pedigree collapse, or a data error that makes a
+ * husband and wife look like siblings) family-chart draws them twice, as
+ * separate cards. Keying lines by person id would merge both copies' lines
+ * onto the first copy and leave the second with none.
+ */
+const cardKeys = new WeakMap<object, string>()
+let cardSeq = 0
+function cardKey(node: LinkNode): string {
+  let key = cardKeys.get(node)
+  if (!key) {
+    key = `${node.tid ?? node.data.id}#${++cardSeq}`
+    cardKeys.set(node, key)
   }
-  const ancestry = Array.isArray(link.target)
-  const parents = ancestry ? asNodes(link.target) : asNodes(link.source)
-  const ids = [...new Set(parents.map((n) => n.data.id))].sort()
-  return `pc:${ids.join(',')}`
+  return key
 }
 
+/** The distinct parent cards of a parent-child link (a lone parent is listed twice by the library). */
 function uniqueParents(link: LinkDatum): LinkNode[] {
   const ancestry = Array.isArray(link.target)
   const parents = ancestry ? asNodes(link.target) : asNodes(link.source)
-  const seen = new Set<string>()
-  const out: LinkNode[] = []
-  for (const node of parents) {
-    const id = node?.data?.id
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    out.push(node)
-  }
-  return out
+  return [...new Set(parents.filter((node) => node?.data?.id))]
+}
+
+/** One sibling bar per parent couple as drawn: per pair of parent cards, not per pair of people. */
+function coupleKey(parents: LinkNode[]): string {
+  return `pc:${parents.map(cardKey).sort().join(',')}`
 }
 
 function childNode(link: LinkDatum): LinkNode | null {
@@ -723,6 +732,8 @@ export type LinkPlan = {
   paths: Map<LinkDatum, string>
   buses: BusSegment[]
   stems: StemSegment[]
+  /** The parent cards each parent-child path is actually drawn up to. */
+  routedParents: Map<LinkDatum, LinkNode[]>
 }
 
 /**
@@ -745,7 +756,7 @@ export function planFamilyLinks(all: LinkDatum[]): LinkPlan {
     const parents = uniqueParents(link)
     const child = childNode(link)
     if (!child || parents.length === 0) continue
-    const key = coupleKey(link)
+    const key = coupleKey(parents)
     let group = groups.get(key)
     if (!group) {
       const parentY = parents.reduce((s, p) => s + p.y, 0) / parents.length
@@ -822,6 +833,7 @@ export function planFamilyLinks(all: LinkDatum[]): LinkPlan {
   const paths = new Map<LinkDatum, string>()
   const buses: BusSegment[] = []
   const stems: StemSegment[] = []
+  const routedParents = new Map<LinkDatum, LinkNode[]>()
 
   for (const group of groups.values()) {
     const busY = busYOf(group)
@@ -830,6 +842,7 @@ export function planFamilyLinks(all: LinkDatum[]): LinkPlan {
     const joinY = group.parents.length >= 2 ? group.parentY : parentEdge(group.parentY, group.toward)
     for (const { link, child } of group.links) {
       paths.set(link, elbowPath(child.x, child.y, busY, group.midX, joinY))
+      routedParents.set(link, group.parents)
       const childEdge = child.y - group.toward * (CARD_H / 2)
       stems.push({ key: group.key, x: child.x, y0: Math.min(childEdge, busY), y1: Math.max(childEdge, busY) })
     }
@@ -859,7 +872,7 @@ export function planFamilyLinks(all: LinkDatum[]): LinkPlan {
     if (x2 > x1) paths.set(link, `M${x1},${y}L${x2},${y}`)
   }
 
-  return { paths, buses, stems }
+  return { paths, buses, stems, routedParents }
 }
 
 /**
