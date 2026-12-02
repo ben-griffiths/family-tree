@@ -13,6 +13,8 @@ import { iconSvg } from '../components/LifeIcon'
 import {
   applyCompactClass,
   applyGenerationDepth,
+  CARD_H,
+  CARD_W,
   fitReadable,
   LEVEL_SEP,
   NODE_SEP,
@@ -153,7 +155,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
 
     chart
       .setCardHtml()
-      .setCardDim({ w: 228, h: 90 })
+      .setCardDim({ w: CARD_W, h: CARD_H })
       .setCardInnerHtmlCreator((d) => cardHtml(model, d as unknown as TD))
       .setOnCardClick((_e: MouseEvent, d: TD) => onOpenRef.current(d.data.id))
       .setOnCardUpdate(function (this: HTMLElement, d: TD) {

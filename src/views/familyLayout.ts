@@ -8,6 +8,10 @@ export const TINY_ZOOM = 0.4
 /** Vertical distance between generations; leaves room for separate bar lanes. */
 export const LEVEL_SEP = 214
 export const NODE_SEP = 250
+/** Card size must match FamilyView setCardDim. */
+export const CARD_W = 228
+export const CARD_H = 96
+
 
 type StashPerson = {
   id: string
@@ -535,7 +539,7 @@ export function fitReadable(chart: f3.Chart, duration: number, panelOpen = false
   const padX = 56
   const padY = 56
   const treeW = Math.max(x1 - x0 + 228, 1)
-  const treeH = Math.max(y1 - y0 + 90, 1)
+  const treeH = Math.max(y1 - y0 + CARD_H, 1)
   const kWidth = (width - padX) / treeW
   const kHeight = (height - padY) / treeH
   const minK = innerWidth < 760 ? 0.42 : 0.52
@@ -592,10 +596,6 @@ export function watchZoomForCompact(familyEl: HTMLElement, chart: f3.Chart) {
   zoom.on('zoom.compact', () => applyCompactClass(familyEl, chart))
   applyCompactClass(familyEl, chart)
 }
-
-/** Card size must match FamilyView setCardDim. */
-export const CARD_W = 228
-export const CARD_H = 90
 
 export type LinkNode = {
   data: { id: string }

@@ -8,6 +8,7 @@ import { NoteInvite } from './components/NoteInvite'
 import { FocusTrail } from './components/FocusTrail'
 import { PasswordGate } from './components/PasswordGate'
 import { FamilyView } from './views/FamilyView'
+import { SITE_TITLE } from './site'
 import { ListView } from './views/ListView'
 import { TimelineView } from './views/TimelineView'
 import { FanView } from './views/FanView'
@@ -118,7 +119,7 @@ export default function App() {
   }, [focusId])
 
   useEffect(() => {
-    if (model) document.title = model.title
+    if (model) document.title = SITE_TITLE
   }, [model])
 
   const go = useCallback((view: ViewName, id: string) => {
@@ -151,7 +152,7 @@ export default function App() {
     setTrail([])
     setGateError(null)
     setPhase('locked')
-    document.title = 'Family tree'
+    document.title = SITE_TITLE
   }, [])
 
   const view = useMemo(() => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { SITE_TITLE } from '../site'
 
 interface Props {
   busy?: boolean
@@ -36,7 +37,7 @@ export function PasswordGate({ busy, error, onUnlock }: Props) {
           G
         </div>
         <p className="gate__kicker">A private family atlas</p>
-        <h1>This family tree is locked</h1>
+        <h1>{SITE_TITLE} is locked</h1>
         <p className="gate__lead">Enter the password to open it on this device.</p>
         <form className="gate__form" onSubmit={submit}>
           <label htmlFor="family-tree-password">Password</label>

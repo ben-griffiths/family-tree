@@ -1,5 +1,6 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import type { Model } from '../data/model'
+import { SITE_TITLE } from '../site'
 import { lifeSpan } from '../data/format'
 import { VIEWS, hrefFor, type ViewName } from '../App'
 import { Monogram } from './bits'
@@ -21,7 +22,7 @@ export function Header({ model, view, focusId, onPick, onViewChange, onLock, onF
         Skip to the tree
       </a>
       <div className="masthead__title">
-        <h1>{model.title}</h1>
+        <h1>{SITE_TITLE}</h1>
         <p className="masthead__sub">{model.list.length} people recorded</p>
       </div>
       <nav className="views" aria-label="Views">

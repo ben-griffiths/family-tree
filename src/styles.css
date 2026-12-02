@@ -622,19 +622,22 @@ a {
 
 .pcard {
   width: 228px;
-  height: 90px;
+  height: 96px;
   display: grid;
   grid-template-columns: 44px 1fr;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   column-gap: 10px;
   align-items: start;
-  padding: 8px 10px 8px 10px;
+  padding: 6px 10px 6px 10px;
   position: relative;
+  overflow: hidden;
   background: var(--stock);
   border: 1px solid var(--rule);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   text-align: left;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 .pcard__mono {
@@ -662,16 +665,17 @@ a {
 
 .pcard__text {
   min-width: 0;
+  min-height: 0;
   display: grid;
-  align-self: center;
+  align-self: start;
   padding-right: 8px;
-  gap: 1px;
+  gap: 0;
 }
 
 .pcard__name {
-  font-size: 0.95rem;
+  font-size: 0.875rem;
   font-weight: 500;
-  line-height: 1.15;
+  line-height: 1.12;
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -682,18 +686,21 @@ a {
 }
 
 .pcard__meta {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--muted);
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .pcard__marks {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   align-items: center;
   justify-self: end;
-  align-self: start;
-  margin-top: 0;
+  align-self: end;
+  margin-top: 2px;
+}
+.pcard .badge {
+  padding: 2px 5px;
 }
 
 .pcard__about {
@@ -701,7 +708,7 @@ a {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  margin-top: 3px;
+  margin-top: 1px;
   color: var(--muted);
 }
 
@@ -712,9 +719,9 @@ a {
 
 .pcard__tag {
   font-family: var(--sans);
-  font-size: 0.6875rem;
+  font-size: 0.625rem;
   letter-spacing: 0.01em;
-  line-height: 1.25;
+  line-height: 1.2;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -2894,8 +2901,8 @@ a {
 
 .family--compact .pcard__name {
   /* Cap the counter-zoom so two-line names still fit inside the card. */
-  font-size: min(18px, calc(12.5px / var(--zoom-k, 1)));
-  line-height: 1.15;
+  font-size: min(16px, calc(12.5px / var(--zoom-k, 1)));
+  line-height: 1.12;
 }
 
 .family--tiny .pcard__meta,
