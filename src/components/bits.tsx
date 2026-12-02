@@ -11,22 +11,25 @@ export function Badge({ level, prefix }: { level: Confidence; prefix?: string })
   )
 }
 
+function portraitCaption(person: Person, isPhoto: boolean): string | null {
+  if (!isPhoto) return 'Illustrated portrait, not a photograph.'
+  const credit = (person.portraitCredit || '').trim()
+  if (!credit || /^photographs?\.?$/i.test(credit)) return null
+  return /[.!?]$/.test(credit) ? credit : `${credit}.`
+}
+
 export function Monogram({ person, size = 'md' }: { person: Person; size?: 'sm' | 'md' | 'lg' }) {
-  // Portraits appear only where they can carry a visible caption (the record panel and canvas cards).
+  // Large portraits in the record panel may carry a credit or an illustration note.
   if (person.portrait && size === 'lg') {
     const isPhoto = person.portraitKind === 'photograph'
     const alt =
       person.portraitAlt ||
       (isPhoto ? `Photograph of ${person.name}` : `Illustrated portrait of ${person.name}`)
-    const caption = isPhoto
-      ? person.portraitCredit
-        ? `Photograph. ${person.portraitCredit}.`
-        : 'Photograph.'
-      : 'Illustrated portrait, not a photograph.'
+    const caption = portraitCaption(person, isPhoto)
     return (
       <figure className={`portrait portrait--${size}`}>
         <img src={person.portrait} alt={alt} loading="lazy" />
-        <figcaption>{caption}</figcaption>
+        {caption ? <figcaption>{caption}</figcaption> : null}
       </figure>
     )
   }

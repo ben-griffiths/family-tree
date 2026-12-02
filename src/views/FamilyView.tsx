@@ -58,9 +58,9 @@ function cardHtml(model: Model, d: TD): string {
     !p.living && p.citations.length > 0
       ? `<span class="pcard__pip" title="${p.citations.length} source citation${p.citations.length === 1 ? '' : 's'}">${p.citations.length}</span>`
       : ''
-  const illus = p.portrait
-    ? `<span class="pcard__illus">${isPhoto ? 'Photograph' : 'Illustration'}</span>`
-    : ''
+  // Only label illustrations: a visible photo already speaks for itself.
+  const illus =
+    p.portrait && !isPhoto ? `<span class="pcard__illus">Illustration</span>` : ''
   const dup = d.duplicate ? `<span class="pcard__dup" title="Appears ${d.duplicate} times in this chart">×${d.duplicate}</span>` : ''
   return `
     <div class="pcard${p.living ? ' pcard--living' : ''}" data-person="${escapeHtml(p.id)}">
