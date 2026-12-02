@@ -61,8 +61,9 @@ export function formatEventDate(e: LifeEvent): string {
   return text
 }
 
-export function generationLabel(g: number): string {
-  if (g === 0) return "Ben's generation"
+/** Generation heading relative to the centred person, named by `who`. */
+export function generationLabel(g: number, who: string): string {
+  if (g === 0) return `${who}'s generation`
   if (g === 1) return "Children's generation"
   if (g === 2) return "Grandchildren's generation"
   if (g === -1) return "Parents' generation"

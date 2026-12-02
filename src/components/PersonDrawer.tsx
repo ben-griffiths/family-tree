@@ -4,6 +4,7 @@ import { EVENT_LABEL, clean, formatEventDate, lifeSpan } from '../data/format'
 import { hrefFor, type ViewName } from '../App'
 import { Badge, Monogram } from './bits'
 import { LifeIcon, eventIconName } from './LifeIcon'
+import { firstName, relatorFor, relationshipText } from '../data/relationship'
 
 interface Props {
   model: Model
@@ -35,6 +36,10 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
   const ref = useRef<HTMLDialogElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const person = personId ? model.people.get(personId) : undefined
+  // Worked out from the graph, relative to whoever is centred now.
+  const focus = model.people.get(focusId)
+  const relation =
+    person && focus && person.id !== focusId ? relationshipText(relatorFor(model).describe(focusId, person.id)) : ''
 
   useEffect(() => {
     const d = ref.current
@@ -73,9 +78,9 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
                   {person.tagline ? <span>{clean(person.tagline)}</span> : null}
                 </p>
               )}
-              {person.relationshipToBen && (
+              {relation && focus && (
                 <p className="drawer__rel">
-                  <span className="muted">Relationship to Ben:</span> {clean(person.relationshipToBen)}
+                  <span className="muted">Relationship to {firstName(focus)}:</span> {clean(relation)}
                 </p>
               )}
             </div>

@@ -78,6 +78,8 @@ export interface Person {
   story?: string
   /** Layout-only guess used to place partners left or right. Never displayed. */
   layoutGender: 'M' | 'F'
+  /** Best guess for relationship wording ("aunt" or "uncle"). Null when unknown, never defaulted. */
+  gender: 'M' | 'F' | null
   events: LifeEvent[]
   birthYear: number | null
   deathYear: number | null
@@ -197,6 +199,34 @@ function genderFromLabel(label: string): 'M' | 'F' | null {
   return read(main) ?? (inner ? read(inner) : null)
 }
 
+const SAY_M = new Set([...MALE, 'grandad', 'granddad', 'dad'])
+const SAY_F = new Set([...FEMALE, 'auntie', 'aunty', 'nan', 'nanna', 'mum', 'grandma'])
+
+/**
+ * Gender for relationship wording, read from the describing noun only:
+ * the text before "of", ";" or "(" and after the last possessive. Labels
+ * naming both ("sister/brother") or none ("sibling of ...") give null.
+ */
+function wordingGender(label: string): 'M' | 'F' | null {
+  const read = (s: string): 'M' | 'F' | null => {
+    let t = s.split(';')[0].split(/\s+of\s+/)[0]
+    const parts = t.split(/['’]s\b/)
+    t = parts[parts.length - 1]
+    let m = false
+    let f = false
+    for (const w of t.toLowerCase().split(/[^a-z]+/).filter(Boolean)) {
+      const base = w.replace(/^(step|grand|half)+/, '')
+      if (SAY_M.has(w) || SAY_M.has(base)) m = true
+      else if (SAY_F.has(w) || SAY_F.has(base)) f = true
+    }
+    return m === f ? null : m ? 'M' : 'F'
+  }
+  const paren = label.indexOf('(')
+  const main = paren >= 0 ? label.slice(0, paren) : label
+  const inner = paren >= 0 ? label.slice(paren + 1).replace(/\).*$/, '') : ''
+  return read(main) ?? (inner ? read(inner) : null)
+}
+
 function eventYear(e: RawEvent): number | null {
   if (typeof e.date?.year === 'number') return e.date.year
   const iso = e.date?.iso ?? e.date?.isoStart ?? null
@@ -245,6 +275,7 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
       icon: living ? undefined : p.icon,
       story: living ? undefined : p.story,
       layoutGender: 'M',
+      gender: null,
       events: [],
       birthYear: null,
       deathYear: null,
@@ -367,6 +398,20 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     }
   }
   for (const p of people.values()) p.layoutGender = known.get(p.id) ?? 'M'
+
+  // Wording gender: only from unambiguous labels, then across couples. Never defaulted.
+  const said = new Map<string, 'M' | 'F'>()
+  for (const p of people.values()) {
+    const g = wordingGender(p.relationshipToBen)
+    if (g) said.set(p.id, g)
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    for (const [a, b] of couples) {
+      if (said.has(a) && !said.has(b)) said.set(b, said.get(a) === 'M' ? 'F' : 'M')
+      else if (said.has(b) && !said.has(a)) said.set(a, said.get(b) === 'M' ? 'F' : 'M')
+    }
+  }
+  for (const p of people.values()) p.gender = said.get(p.id) ?? null
 
   // Co-parents with no recorded partnership are drawn as partners so the
   // pedigree can lay out; the line is styled as "no record", not a confidence level.
