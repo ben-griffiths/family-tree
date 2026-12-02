@@ -31,11 +31,11 @@ export const EVENT_LABEL: Record<string, string> = {
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
-/** Never returns anything for living people. */
+/** Years only. Living people may show a birth year, never a full date. */
 export function lifeSpan(p: Person): string {
-  if (p.living) return 'Living'
   const b = p.birthYear
   const d = p.deathYear
+  if (p.living) return b ? `${b}–Living` : 'Living'
   if (b && d) return `${b}–${d}`
   if (b) return `${b}–?`
   if (d) return `?–${d}`

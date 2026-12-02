@@ -1,6 +1,8 @@
 // Builds an indexed, read-only model from the published tree, and enforces
 // the display-side privacy rules that the build-time check cannot see
-// (for example: never attach citations or portraits to a living person).
+// (for example: never attach citations, notes, or places to a living person).
+// Living people may show a birth year and an approved portrait on the
+// password-protected site.
 
 import type {
   Confidence,
@@ -224,7 +226,7 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
       .filter((n) => n !== preferred)
       .map((n) => n.display ?? [n.given, n.surname].filter(Boolean).join(' '))
       .filter(Boolean)
-    const picture = !living ? portraits.get(p.id) : undefined
+    const picture = portraits.get(p.id)
     people.set(p.id, {
       id: p.id,
       name: name || 'Unnamed',
@@ -260,12 +262,13 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     })
   }
 
-  // Events: attach to deceased people only.
+  // Events: full histories for the deceased; year-only birth events for the living.
   for (const e of raw.events) {
     const year = eventYear(e)
     for (const pid of e.personIds) {
       const person = people.get(pid)
-      if (!person || person.living) continue
+      if (!person) continue
+      if (person.living && e.type !== 'birth') continue
       person.events.push({ ...e, year, confidence: normaliseConfidence(e.confidence) })
     }
   }

@@ -13,7 +13,7 @@ export function Badge({ level, prefix }: { level: Confidence; prefix?: string })
 
 export function Monogram({ person, size = 'md' }: { person: Person; size?: 'sm' | 'md' | 'lg' }) {
   // Portraits appear only where they can carry a visible caption (the record panel and canvas cards).
-  if (person.portrait && !person.living && size === 'lg') {
+  if (person.portrait && size === 'lg') {
     const isPhoto = person.portraitKind === 'photograph'
     const alt =
       person.portraitAlt ||

@@ -741,6 +741,33 @@ def build(private: dict, now: datetime) -> dict:
                     person["id"],
                     "person",
                 )
+        else:
+            # Living and unknown-status people stay name-only, plus a birth year
+            # when one is already recorded privately. Never publish the day,
+            # month, place, notes, or sources of a living birth.
+            ev = person.get("birth")
+            year = None
+            if isinstance(ev, dict):
+                year = event_year(ev) or extract_year(ev.get("date")) or extract_year(ev.get("quarter"))
+            if year:
+                eid = f"e-birth-{person['id']}"
+                events.append(
+                    {
+                        "id": eid,
+                        "type": "birth",
+                        "personIds": [person["id"]],
+                        "date": {
+                            "original": str(year),
+                            "iso": str(year),
+                            "year": year,
+                            "qualifier": "exact",
+                        },
+                        "confidence": map_confidence(ev.get("confidence") if isinstance(ev, dict) else None),
+                        "citationIds": [],
+                        "privacy": "year_only",
+                    }
+                )
+                rec["prefersEventIds"].append(eid)
         people_out.append(rec)
 
     # Relationships

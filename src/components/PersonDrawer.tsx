@@ -115,7 +115,9 @@ export function PersonDrawer({ model, personId, focusId, view, onClose, onOpen, 
 
             {person.living ? (
               <p className="drawer__living">
-                Living. Only the name and family links are shown for living people.
+                {person.birthYear
+                  ? `Living. Born in ${person.birthYear}. Other private details are not shown.`
+                  : 'Living. Only the name and family links are shown for living people.'}
               </p>
             ) : person.story ? (
               <section className="drawer__story">

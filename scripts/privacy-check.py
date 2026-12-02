@@ -35,6 +35,8 @@ COORD_MARKER_RE = re.compile(r'"lat"\s*:')
 CONTACT_RE = re.compile(
     r"(?i)\b(email|phone|mobile|postcode|telephone)\s*[:=]|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"
 )
+YEAR_ONLY = re.compile(r"^\d{4}$")
+EXACT_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 LIVING_FIELDS = (
     "birth",
@@ -58,6 +60,25 @@ def fail(msg: str, errors: list[str]) -> None:
     errors.append(msg)
 
 
+def is_year_only_living_birth(event: dict) -> bool:
+    """A living person's only allowed event: birth year, no day/month/place/sources."""
+    if event.get("type") != "birth":
+        return False
+    date = event.get("date") or {}
+    year = date.get("year")
+    if not isinstance(year, int) or year < 1800 or year > 2100:
+        return False
+    for key in ("iso", "original"):
+        val = date.get(key)
+        if val and not YEAR_ONLY.fullmatch(str(val).strip()):
+            return False
+    if event.get("place") or event.get("summary") or event.get("citationIds"):
+        return False
+    if EXACT_DAY.search(json.dumps(event, ensure_ascii=False)):
+        return False
+    return True
+
+
 def check_tree(path: Path, errors: list[str], label: str) -> None:
     if not path.is_file():
         fail(f"{label}: missing {path}", errors)
@@ -77,12 +98,13 @@ def check_tree_data(data: dict, errors: list[str], label: str) -> None:
         if leaked:
             fail(f"{label}: person {pid} has forbidden keys {sorted(leaked)}", errors)
         if person.get("living") or person.get("privacy") == "minimal":
-            if person.get("prefersEventIds"):
-                fail(f"{label}: living person {pid} has event ids", errors)
             for k in LIVING_FIELDS:
                 if person.get(k):
                     fail(f"{label}: living person {pid} has field {k}", errors)
             blob = json.dumps(person, ensure_ascii=False)
+            # Event ids such as e-birth-ben-griffiths are checked below against
+            # the year-only birth event. The person record itself must still
+            # not embed a year, a place, or contact details.
             if YEAR_RE.search(blob):
                 fail(f"{label}: living person {pid} record contains a year", errors)
             if CONTACT_RE.search(blob):
@@ -90,12 +112,25 @@ def check_tree_data(data: dict, errors: list[str], label: str) -> None:
             if COORD_MARKER_RE.search(blob) or re.search(r'"lon"\s*:', blob):
                 fail(f"{label}: living person {pid} has coordinates", errors)
 
+    allowed_living_births: set[str] = set()
     for event in data.get("events") or []:
-        for pid in event.get("personIds") or []:
-            if pid in living_ids:
-                fail(f"{label}: event {event.get('id')} references living person {pid}", errors)
+        pids = event.get("personIds") or []
+        living_here = [pid for pid in pids if pid in living_ids]
+        if living_here:
+            if is_year_only_living_birth(event) and len(pids) == 1:
+                allowed_living_births.add(event["id"])
+            else:
+                fail(f"{label}: event {event.get('id')} references living person {living_here} but is not a year-only birth", errors)
         if CONTACT_RE.search(json.dumps(event, ensure_ascii=False)):
             fail(f"{label}: event {event.get('id')} looks like it contains contact details", errors)
+
+    for person in people:
+        if not (person.get("living") or person.get("privacy") == "minimal"):
+            continue
+        pid = person.get("id", "?")
+        for eid in person.get("prefersEventIds") or []:
+            if eid not in allowed_living_births:
+                fail(f"{label}: living person {pid} has event id {eid} that is not a year-only birth", errors)
 
     for rel in data.get("relationships") or []:
         pids = [x.get("personId") for x in rel.get("participants") or []]

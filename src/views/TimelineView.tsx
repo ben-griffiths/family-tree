@@ -56,13 +56,14 @@ export function TimelineView({ model, focusId, onOpen, selectedId }: ViewProps) 
     const rows: Row[] = []
     const living: Person[] = []
     const undated: Person[] = []
+    const nowYear = new Date().getFullYear()
     for (const p of people) {
-      if (p.living) {
+      if (p.living && p.birthYear == null) {
         living.push(p)
         continue
       }
       const b = p.birthYear
-      const d = p.deathYear
+      const d = p.living ? nowYear : p.deathYear
       if (b == null && d == null) {
         undated.push(p)
         continue
@@ -81,7 +82,7 @@ export function TimelineView({ model, focusId, onOpen, selectedId }: ViewProps) 
         start: b ?? Math.min(d! - OPEN_TAIL, ...years.map((y) => y - 4)),
         end: d ?? Math.max(b! + OPEN_TAIL, ...years.map((y) => y + 4)),
         openStart: b == null,
-        openEnd: d == null,
+        openEnd: p.living || (!p.living && p.deathYear == null),
         flags,
       })
     }

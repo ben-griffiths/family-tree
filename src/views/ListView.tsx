@@ -27,7 +27,7 @@ export function ListView({ model, focusId, onOpen }: ViewProps) {
       list = list.filter((p) => [...p.parents, ...p.partners].some((l) => l.confidence === 'possible' || l.confidence === 'disputed'))
     const byName = (a: Person, b: Person) =>
       a.surname.localeCompare(b.surname, 'en-GB') || a.given.localeCompare(b.given, 'en-GB')
-    // Living people have no birth year on the page, so they sort after everyone dated.
+    // Living people without a published birth year sort after everyone dated.
     const byBirth = (a: Person, b: Person) => (a.birthYear ?? 99999) - (b.birthYear ?? 99999) || byName(a, b)
     return [...list].sort(sort === 'name' ? byName : sort === 'birth' ? byBirth : (a, b) => a.generation - b.generation || byBirth(a, b))
   }, [model, q, sort, filter])
