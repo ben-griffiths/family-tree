@@ -354,7 +354,7 @@ function check(focusId: string, allGenerations: boolean): Result {
   }
 }
 
-const focus = ['ben-griffiths', 'kay-a-fruin', 'elijah-griffiths']
+const focus = ['ben-griffiths', 'kay-a-fruin', 'elijah-griffiths', 'alina-senen']
 const results: Result[] = []
 for (const id of focus) for (const all of [false, true]) results.push(check(id, all))
 console.table(results)

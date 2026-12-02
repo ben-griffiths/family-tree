@@ -201,15 +201,15 @@ def build_person_public(person: dict, deceased: bool) -> dict:
         "relationshipToFocus": person.get("relationship_to_ben"),
         "prefersEventIds": [],
     }
+    aka = person.get("aka")
+    if aka:
+        aliases = aka if isinstance(aka, list) else [aka]
+        for alt in aliases:
+            if not alt:
+                continue
+            g, s, d = split_name(str(alt))
+            out["names"].append({"type": "also_known_as", "given": g, "surname": s, "display": d})
     if deceased:
-        aka = person.get("aka")
-        if aka:
-            aliases = aka if isinstance(aka, list) else [aka]
-            for alt in aliases:
-                if not alt:
-                    continue
-                g, s, d = split_name(str(alt))
-                out["names"].append({"type": "also_known_as", "given": g, "surname": s, "display": d})
         occupation = sanitise_text(person.get("occupation"))
         if occupation:
             out["occupation"] = occupation

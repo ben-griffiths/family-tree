@@ -220,12 +220,10 @@ export function buildModel(raw: RawTree, portraits: Map<string, PortraitRecord> 
     const surname = preferred.surname ?? ''
     const name = preferred.display ?? [given, surname].filter(Boolean).join(' ') ?? 'Unnamed'
     const living = p.living || p.privacy === 'minimal'
-    const altNames = living
-      ? []
-      : p.names
-          .filter((n) => n !== preferred)
-          .map((n) => n.display ?? [n.given, n.surname].filter(Boolean).join(' '))
-          .filter(Boolean)
+    const altNames = p.names
+      .filter((n) => n !== preferred)
+      .map((n) => n.display ?? [n.given, n.surname].filter(Boolean).join(' '))
+      .filter(Boolean)
     const picture = !living ? portraits.get(p.id) : undefined
     people.set(p.id, {
       id: p.id,
