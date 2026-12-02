@@ -75,6 +75,8 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null)
   const [feedbackAbout, setFeedbackAbout] = useState<string | null>(null)
   const [trail, setTrail] = useState<string[]>([])
+  // Shared by the Family chart and the Map, so both always show the same people.
+  const [allGenerations, setAllGenerations] = useState(true)
 
   const applyUnlocked = useCallback((data: UnlockedData) => {
     const model = buildModel(data.tree as RawTree, portraitRecords(data))
@@ -157,7 +159,15 @@ export default function App() {
 
   const view = useMemo(() => {
     if (!model || !focusId) return null
-    const props = { model, focusId, onOpen: openPerson, onFocus: makeFocus, selectedId: selected }
+    const props = {
+      model,
+      focusId,
+      onOpen: openPerson,
+      onFocus: makeFocus,
+      selectedId: selected,
+      allGenerations,
+      onAllGenerationsChange: setAllGenerations,
+    }
     switch (route.view) {
       case 'fan':
         return <FanView {...props} />
@@ -180,7 +190,7 @@ export default function App() {
       default:
         return <FamilyView {...props} />
     }
-  }, [model, focusId, route.view, openPerson, makeFocus, selected])
+  }, [model, focusId, route.view, openPerson, makeFocus, selected, allGenerations])
 
   if (phase === 'error') {
     return (
@@ -261,4 +271,7 @@ export interface ViewProps {
   selectedId: string | null
   onOpen: (id: string) => void
   onFocus: (id: string) => void
+  /** Whether the tree shows every generation (true) or the closer view. Shared with the Map. */
+  allGenerations: boolean
+  onAllGenerationsChange: (all: boolean) => void
 }

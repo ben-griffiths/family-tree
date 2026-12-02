@@ -120,7 +120,14 @@ function centreOnMain(chart: f3.Chart, scale: number | null, duration: number, p
     .call(zoom.transform, t)
 }
 
-export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
+export function FamilyView({
+  model,
+  focusId,
+  selectedId,
+  onOpen,
+  allGenerations,
+  onAllGenerationsChange,
+}: ViewProps) {
   const sectionRef = useRef<HTMLElement>(null)
   const contRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<f3.Chart | null>(null)
@@ -128,7 +135,6 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
   onOpenRef.current = onOpen
   const selectedRef = useRef(selectedId)
   selectedRef.current = selectedId
-  const [allGenerations, setAllGenerations] = useState(true)
   const [gensSlot, setGensSlot] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => {
     setGensSlot(document.getElementById(FAMILY_GENS_SLOT_ID))
@@ -291,7 +297,7 @@ export function FamilyView({ model, focusId, selectedId, onOpen }: ViewProps) {
             }
             onClick={() => {
               const next = !allGenerations
-              setAllGenerations(next)
+              onAllGenerationsChange(next)
               const chart = chartRef.current
               if (!chart) return
               applyGenerationDepth(chart, next)

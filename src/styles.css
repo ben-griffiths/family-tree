@@ -2288,6 +2288,78 @@ a {
   border: 1px solid var(--rule);
 }
 
+/* Which people the map shows: the current tree by default */
+
+.mapscope {
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 88px);
+  padding: 3px 4px 3px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--stock) 94%, transparent);
+  box-shadow: var(--shadow-card);
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  color: var(--ink);
+}
+.mapscope__text {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mapscope__text strong {
+  font-weight: 700;
+}
+.mapscope__count {
+  color: var(--muted);
+}
+.mapscope__switch {
+  flex: none;
+  min-height: 28px;
+  padding: 2px 11px 3px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.mapscope__switch:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+}
+.mapnote {
+  position: absolute;
+  z-index: 3;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(340px, calc(100% - 48px));
+  padding: 16px 18px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--stock) 95%, transparent);
+  box-shadow: var(--shadow-card);
+  font-family: var(--sans);
+  text-align: center;
+}
+.mapnote p {
+  margin: 0;
+  color: var(--muted);
+  font-style: italic;
+}
+
 /* Time and lines */
 
 .mapbar {
@@ -2486,6 +2558,14 @@ a {
   .map-zoom {
     top: 8px;
     right: 8px;
+  }
+  .mapscope {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 64px);
+  }
+  .mapscope__switch {
+    min-height: 36px;
   }
   .mapbar {
     left: 0;

@@ -11,6 +11,7 @@ import type { RawMapPlace, RawMapPoint } from '../data/types'
 import { EVENT_LABEL } from '../data/format'
 import { OPENFREEMAP_STYLE, atlasStyle, paperStyle } from './map/basemap'
 import { EventMark, MARK_LABEL, lineColour, lineRgb, markKind, type MarkKind } from './map/marks'
+import { visibleTreeIds } from './treeScope'
 
 // The British Isles with a margin of north-west Europe (Cambrai, the Rhineland).
 const INITIAL_BOUNDS: LngLatBoundsLike = [
@@ -23,6 +24,9 @@ const GROW_YEARS = 8
 /** Years after a move during which its arc stays slightly heavier. */
 const FRESH_YEARS = 14
 const MARK_ORDER: MarkKind[] = ['birth', 'marriage', 'death', 'other']
+
+/** "tree": only the people drawn on the Family chart. "everyone": every mapped person. */
+type Scope = 'tree' | 'everyone'
 
 type LngLat = [number, number]
 
@@ -85,10 +89,12 @@ function buildArcData(
   atEnd: boolean,
   reduced: boolean,
   focusId: string | undefined,
+  visible: Set<string> | null,
 ): ArcDatum[] {
   const out: ArcDatum[] = []
   for (const a of map.arcs) {
     if (!lineOn(a.line)) continue
+    if (visible && !(visible.has(a.personId) && (!a.fromPersonId || visible.has(a.fromPersonId)))) continue
     const from = map.places.get(a.fromPlaceId)
     const to = map.places.get(a.toPlaceId)
     if (!from || !to) continue
@@ -175,7 +181,7 @@ function boundsOf(places: RawMapPlace[]): LngLatBoundsLike | null {
   ]
 }
 
-export default function MapView({ model, focusId, onOpen }: ViewProps) {
+export default function MapView({ model, focusId, onOpen, allGenerations }: ViewProps) {
   if (!model.map) {
     return (
       <div className="map-empty">
@@ -183,7 +189,7 @@ export default function MapView({ model, focusId, onOpen }: ViewProps) {
       </div>
     )
   }
-  return <AtlasMap model={model} map={model.map} focusId={focusId} onOpen={onOpen} />
+  return <AtlasMap model={model} map={model.map} focusId={focusId} onOpen={onOpen} allGenerations={allGenerations} />
 }
 
 function AtlasMap({
@@ -191,13 +197,26 @@ function AtlasMap({
   map,
   focusId,
   onOpen,
+  allGenerations,
 }: {
   model: Model
   map: MapModel
   focusId: string
   onOpen: (id: string) => void
+  allGenerations: boolean
 }) {
   const reduced = useReducedMotion()
+
+  // ---------- Scope: the people on the tree (default) or everyone ----------
+  const [scope, setScope] = useState<Scope>('tree')
+  const treeIds = useMemo(() => visibleTreeIds(model, focusId, allGenerations), [model, focusId, allGenerations])
+  const visible = scope === 'tree' ? treeIds : null
+  const scoped = useMemo(
+    () => (visible ? map.points.filter((p) => visible.has(p.personId)) : map.points),
+    [map, visible],
+  )
+  const mappedPeople = useMemo(() => new Set(scoped.map((p) => p.personId)).size, [scoped])
+  const focusName = model.people.get(focusId)?.name ?? 'This person'
 
   const containerRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -208,7 +227,8 @@ function AtlasMap({
     lineOn: (line: string) => boolean
     reduced: boolean
     focusId: string
-  }>({ map, lineOn: () => true, reduced, focusId })
+    visible: Set<string> | null
+  }>({ map, lineOn: () => true, reduced, focusId, visible: null })
   const markersRef = useRef(new Map<string, { marker: Marker; el: HTMLDivElement }>())
 
   const [ready, setReady] = useState(false)
@@ -257,7 +277,9 @@ function AtlasMap({
       paintYear(next)
       const input = arcInputRef.current
       overlayRef.current?.setProps({
-        layers: [arcLayer(buildArcData(input.map, input.lineOn, next, next >= end, input.reduced, input.focusId))],
+        layers: [
+          arcLayer(buildArcData(input.map, input.lineOn, next, next >= end, input.reduced, input.focusId, input.visible)),
+        ],
       })
       if (Math.floor(next) !== prevInt || next >= end) setYearState(next)
       if (next >= end) {
@@ -283,12 +305,21 @@ function AtlasMap({
   // ---------- Lines ----------
   const knownLines = useMemo(() => new Set(map.lines.map((l) => l.id)), [map])
   const linesWithData = useMemo(
-    () => map.lines.filter((l) => map.points.some((p) => p.line === l.id) || map.arcs.some((a) => a.line === l.id)),
-    [map],
+    () =>
+      map.lines.filter(
+        (l) =>
+          scoped.some((p) => p.line === l.id) ||
+          map.arcs.some(
+            (a) =>
+              a.line === l.id &&
+              (!visible || (visible.has(a.personId) && (!a.fromPersonId || visible.has(a.fromPersonId)))),
+          ),
+      ),
+    [map, scoped, visible],
   )
   const [active, setActive] = useState<Set<string>>(() => new Set(map.lines.map((l) => l.id)))
   const lineOn = useCallback((line: string) => !knownLines.has(line) || active.has(line), [knownLines, active])
-  arcInputRef.current = { map, lineOn, reduced, focusId }
+  arcInputRef.current = { map, lineOn, reduced, focusId, visible }
   const toggleLine = (id: string) =>
     setActive((s) => {
       const next = new Set(s)
@@ -300,7 +331,7 @@ function AtlasMap({
   // ---------- Visible records ----------
   const byPlace = useMemo(() => {
     const out = new Map<string, RawMapPoint[]>()
-    for (const p of map.points) {
+    for (const p of scoped) {
       if (!lineOn(p.line)) continue
       if (p.year == null ? !atEnd : p.year > yInt) continue
       if (!model.people.has(p.personId)) continue
@@ -309,7 +340,7 @@ function AtlasMap({
       else out.set(p.placeId, [p])
     }
     return out
-  }, [map, model, lineOn, yInt, atEnd])
+  }, [scoped, model, lineOn, yInt, atEnd])
 
   const index = useMemo(() => {
     const sc = new Supercluster<PinProps>({ radius: 46, maxZoom: 11, minPoints: 2 })
@@ -462,26 +493,32 @@ function AtlasMap({
     return { top: narrow ? 64 : 56, right: side, bottom: bar + 28, left: side }
   }, [])
 
-  // First view: the British Isles, then settle on the pins.
-  const fittedRef = useRef(false)
+  // Frame the places on show: when the map first opens, and whenever the centred
+  // person, the tree depth or the scope changes. With "Everyone", recentring still
+  // zooms to that person's own places, as before.
+  const lastFit = useRef<{ scope: Scope; focusId: string; allGenerations: boolean } | null>(null)
   useEffect(() => {
     const m = mapRef.current
-    if (!m || !ready || fittedRef.current) return
-    fittedRef.current = true
-    const b = boundsOf([...map.places.values()])
-    if (b) m.fitBounds(b, { padding: framePadding(), maxZoom: 6.8, duration: reduced ? 0 : 1400 })
-  }, [ready, map, framePadding, reduced])
-
-  // Recentring on another person moves to their places.
-  const lastFocus = useRef(focusId)
-  useEffect(() => {
-    const m = mapRef.current
-    if (!m || !ready || lastFocus.current === focusId) return
-    lastFocus.current = focusId
-    const ids = new Set(map.points.filter((p) => p.personId === focusId).map((p) => p.placeId))
+    if (!m || !ready) return
+    const prev = lastFit.current
+    if (prev && prev.scope === scope && prev.focusId === focusId && prev.allGenerations === allGenerations) return
+    lastFit.current = { scope, focusId, allGenerations }
+    let ids: Set<string>
+    if (scope === 'tree') {
+      ids = new Set(scoped.map((p) => p.placeId))
+    } else if (prev && prev.scope === 'everyone' && prev.focusId !== focusId) {
+      ids = new Set(map.points.filter((p) => p.personId === focusId).map((p) => p.placeId))
+    } else {
+      ids = new Set(map.places.keys())
+    }
     const b = boundsOf([...ids].map((id) => map.places.get(id)).filter((p): p is RawMapPlace => !!p))
-    if (b) m.fitBounds(b, { padding: framePadding(), maxZoom: 8, duration: reduced ? 0 : 1100 })
-  }, [focusId, ready, map, framePadding, reduced])
+    if (!b) return
+    m.fitBounds(b, {
+      padding: framePadding(),
+      maxZoom: prev ? 8 : 6.8,
+      duration: reduced ? 0 : prev ? 1100 : 1400,
+    })
+  }, [ready, scope, focusId, allGenerations, scoped, map, framePadding, reduced])
 
   // ---------- Markers ----------
   useEffect(() => {
@@ -539,8 +576,8 @@ function AtlasMap({
 
   // ---------- Arcs ----------
   const arcData = useMemo(
-    () => buildArcData(map, lineOn, year, atEnd, reduced, focusId),
-    [map, lineOn, year, atEnd, reduced, focusId],
+    () => buildArcData(map, lineOn, year, atEnd, reduced, focusId, visible),
+    [map, lineOn, year, atEnd, reduced, focusId, visible],
   )
 
   useEffect(() => {
@@ -616,6 +653,30 @@ function AtlasMap({
         />
       )}
 
+      <div className="mapscope" role="group" aria-label="Which people the map shows">
+        <p className="mapscope__text" aria-live="polite">
+          <strong>{scope === 'tree' ? `${focusName}'s tree` : 'Everyone'}</strong>
+          <span className="mapscope__count"> · {mappedPeople} on the map</span>
+        </p>
+        <button
+          type="button"
+          className="mapscope__switch"
+          onClick={() => setScope((s) => (s === 'tree' ? 'everyone' : 'tree'))}
+          title={scope === 'tree' ? 'Show every mapped person, not only this tree' : 'Show only the people on the current tree'}
+        >
+          {scope === 'tree' ? 'Show everyone' : 'Current tree'}
+        </button>
+      </div>
+
+      {scope === 'tree' && scoped.length === 0 ? (
+        <div className="mapnote" role="status">
+          <p>No one on {focusName}'s tree has a mapped place yet.</p>
+          <button type="button" className="mapscope__switch" onClick={() => setScope('everyone')}>
+            Show everyone
+          </button>
+        </div>
+      ) : null}
+
       <div className="map-zoom" role="group" aria-label="Zoom">
         <button type="button" className="icon-btn" onClick={() => zoomBy(1)} aria-label="Zoom in">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
@@ -627,7 +688,7 @@ function AtlasMap({
             <path d="M4 10h12" stroke="currentColor" strokeWidth="1.6" />
           </svg>
         </button>
-        <button type="button" className="icon-btn" onClick={fitAll} aria-label="Show every place">
+        <button type="button" className="icon-btn" onClick={fitAll} aria-label="Fit the places shown" title="Fit the places shown">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
             <path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
           </svg>
